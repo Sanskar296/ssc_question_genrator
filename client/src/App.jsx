@@ -145,7 +145,17 @@ export default function App() {
           {activeView === 'dashboard' && (
             <Dashboard
               user={user}
+              dashboardData={dashboardData}
               onNavigate={setActiveView}
+              onStartDailyTest={() => setActiveView('daily-test')}
+              onAcknowledgePenalty={async (missedDate) => {
+                try {
+                  await api.acknowledgePenalty(missedDate);
+                  refreshGamification();
+                } catch (err) {
+                  console.error('Failed to acknowledge penalty:', err);
+                }
+              }}
               onOpenAuth={() => setIsAuthOpen(true)}
               onRefreshStats={refreshGamification}
             />
