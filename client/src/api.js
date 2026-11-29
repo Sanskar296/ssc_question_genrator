@@ -21,14 +21,35 @@ const request = async (endpoint, options = {}) => {
   };
 
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
-  const response = await fetch(`${API_BASE}${cleanEndpoint}`, {
-    ...options,
-    headers
-  });
+  let response;
+  try {
+    response = await fetch(`${API_BASE}${cleanEndpoint}`, {
+      ...options,
+      headers
+    });
+  } catch (netErr) {
+    throw new Error('Network error: Unable to reach the server. Please check your connection.');
+  }
 
-  const data = await response.json();
+  // Handle non-JSON or HTML error responses (like 500 Internal Server Error)
+  const contentType = response.headers.get('content-type') || '';
+  let data;
+  if (contentType.includes('application/json')) {
+    try {
+      data = await response.json();
+    } catch (parseErr) {
+      throw new Error(`Invalid JSON response from server (Status: ${response.status})`);
+    }
+  } else {
+    const rawText = await response.text();
+    if (!response.ok) {
+      throw new Error(rawText || `Server returned status ${response.status}`);
+    }
+    return rawText;
+  }
+
   if (!response.ok) {
-    throw new Error(data.detail || 'An error occurred during request');
+    throw new Error(data?.detail || data?.message || `Request failed with status ${response.status}`);
   }
   return data;
 };

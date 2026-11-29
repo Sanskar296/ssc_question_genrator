@@ -16,12 +16,12 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import random
 import re
 import sys
 import types
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
 # Bootstrap chromadb thin client safeguard if needed
 if "chromadb.is_thin_client" not in sys.modules:
     _m = types.ModuleType("chromadb.is_thin_client")
@@ -532,6 +532,46 @@ def create_jwt_token(payload_data: dict, client_ip: str) -> str:
         "exp": expire
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+def get_current_user_optional(request: Request, authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
+    """Dependency that returns authenticated user or a stable anonymous guest user."""
+    if not authorization or not authorization.startswith("Bearer "):
+        client_ip = get_client_ip(request)
+        guest_id = f"guest_{re.sub(r'[^a-zA-Z0-9]', '_', client_ip)}"
+        return {
+            "user_id": guest_id,
+            "username": "Guest Student",
+            "is_guest": True,
+            "client_ip": client_ip
+        }
+
+    token = authorization.split(" ")[1].strip()
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload.get("user_id")
+        if not user_id:
+            client_ip = get_client_ip(request)
+            return {"user_id": f"guest_{re.sub(r'[^a-zA-Z0-9]', '_', client_ip)}", "username": "Guest Student", "is_guest": True}
+
+        try:
+            client = mongo_mgr.get_client()
+            user = client["user_management"]["user_profiles"].find_one({"user_id": user_id})
+            if not user:
+                user = client["chsl_gnr"]["user_profiles"].find_one({"user_id": user_id})
+            if user:
+                return user
+        except Exception:
+            pass
+
+        return {
+            "user_id": user_id,
+            "username": payload.get("username", "Student"),
+            "is_guest": False
+        }
+    except Exception:
+        client_ip = get_client_ip(request)
+        return {"user_id": f"guest_{re.sub(r'[^a-zA-Z0-9]', '_', client_ip)}", "username": "Guest Student", "is_guest": True}
+
 
 def get_current_user(request: Request, authorization: Optional[str] = Header(None)) -> Dict[str, Any]:
     """Dependency to verify JWT token and retrieve active user from MongoDB."""
@@ -1506,7 +1546,7 @@ def check_and_apply_missed_test_penalties(user_id: str, client: pymongo.MongoCli
 
 
 @app.get("/api/dashboard/summary")
-def get_dashboard_summary(current_user: Dict[str, Any] = Depends(get_current_user)):
+def get_dashboard_summary(current_user: Dict[str, Any] = Depends(get_current_user_optional)):
     """
     Retrieves full dashboard stats, today's daily test status, streak, points,
     subject breakdown, recent tests, and any active missed-test alert.
@@ -1608,7 +1648,7 @@ def acknowledge_missed_dialogue(
 
 
 @app.get("/api/daily-test/today")
-def get_or_create_daily_test(current_user: Dict[str, Any] = Depends(get_current_user)):
+def get_or_create_daily_test(current_user: Dict[str, Any] = Depends(get_current_user_optional)):
     """
     Retrieves or initializes today's structured 30-question daily test.
     Guarantees deterministic questions per calendar day without changing on refresh.
@@ -1675,7 +1715,7 @@ def get_or_create_daily_test(current_user: Dict[str, Any] = Depends(get_current_
 
 
 @app.post("/api/daily-test/start")
-def start_daily_test(current_user: Dict[str, Any] = Depends(get_current_user)):
+def start_daily_test(current_user: Dict[str, Any] = Depends(get_current_user_optional)):
     """Marks today's test as in_progress and records start timestamp."""
     client = mongo_mgr.get_client()
     user_id = current_user["user_id"]
@@ -1699,7 +1739,7 @@ def start_daily_test(current_user: Dict[str, Any] = Depends(get_current_user)):
 @app.post("/api/daily-test/submit")
 def submit_daily_test(
     req: DailyTestSubmitRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(get_current_user_optional)
 ):
     """
     Submits answers for today's daily test.
@@ -1926,7 +1966,7 @@ def submit_daily_test(
 
 
 @app.get("/api/daily-test/history")
-def get_daily_test_history(current_user: Dict[str, Any] = Depends(get_current_user)):
+def get_daily_test_history(current_user: Dict[str, Any] = Depends(get_current_user_optional)):
     """Fetches user's past daily test results and evaluations."""
     client = mongo_mgr.get_client()
     user_id = current_user["user_id"]
@@ -1943,7 +1983,7 @@ def get_daily_test_history(current_user: Dict[str, Any] = Depends(get_current_us
 
 
 @app.get("/api/gamification/progress")
-def get_gamification_progress(current_user: Dict[str, Any] = Depends(get_current_user)):
+def get_gamification_progress(current_user: Dict[str, Any] = Depends(get_current_user_optional)):
     """Retrieves candidate's points, streaks, achievements, and transaction log."""
     client = mongo_mgr.get_client()
     user_id = current_user["user_id"]
