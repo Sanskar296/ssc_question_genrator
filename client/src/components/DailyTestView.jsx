@@ -14,7 +14,8 @@ import {
   Check,
   X,
   Flame,
-  Zap
+  Zap,
+  Grid
 } from 'lucide-react';
 import { api } from '../api';
 
@@ -36,6 +37,7 @@ export default function DailyTestView({
   const [timeLeft, setTimeLeft] = useState(1800); // 30 minutes in seconds
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [result, setResult] = useState(null);
+  const [showMobilePalette, setShowMobilePalette] = useState(false);
 
   useEffect(() => {
     loadTodayTest();
@@ -315,9 +317,9 @@ export default function DailyTestView({
       </div>
 
       {/* Main Runner Layout: Question Area + Question Palette */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 280px', gap: '1rem' }} className="daily-test-runner-grid">
+      <div className="daily-test-runner-grid">
         {/* Left: Active Question */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', minWidth: 0 }}>
           <div className="question-card" style={{ minHeight: '340px', display: 'flex', flexDirection: 'column' }}>
             <div className="question-header">
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -332,15 +334,29 @@ export default function DailyTestView({
                 </span>
               </div>
 
-              <button
-                onClick={() => toggleFlag(currentQ?.id)}
-                className={`btn btn-sm ${flaggedIds.has(currentQ?.id) ? 'btn-primary' : 'btn-outline'}`}
-                style={{ fontSize: '0.72rem', padding: '4px 10px' }}
-                title="Mark for Review"
-              >
-                <Flag size={12} />
-                <span>{flaggedIds.has(currentQ?.id) ? 'Flagged' : 'Mark Review'}</span>
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {/* Mobile palette toggle button */}
+                <button
+                  type="button"
+                  onClick={() => setShowMobilePalette(prev => !prev)}
+                  className="btn btn-outline btn-sm mobile-palette-toggle"
+                  title="View Question Grid"
+                >
+                  <Grid size={13} />
+                  <span>{showMobilePalette ? 'Close' : 'Palette'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => toggleFlag(currentQ?.id)}
+                  className={`btn btn-sm ${flaggedIds.has(currentQ?.id) ? 'btn-primary' : 'btn-outline'}`}
+                  style={{ fontSize: '0.72rem', padding: '4px 10px' }}
+                  title="Mark for Review"
+                >
+                  <Flag size={12} />
+                  <span>{flaggedIds.has(currentQ?.id) ? 'Flagged' : 'Mark Review'}</span>
+                </button>
+              </div>
             </div>
 
             {/* Question Stem */}
@@ -393,10 +409,22 @@ export default function DailyTestView({
         </div>
 
         {/* Right: Question Number Palette */}
-        <div className="card" style={{ padding: '1.25rem', height: 'fit-content' }}>
+        <div className={`card test-palette-panel ${showMobilePalette ? 'mobile-visible' : ''}`}>
           <div style={{ fontSize: '0.85rem', fontWeight: 700, marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span>Question Palette</span>
-            <span className="badge badge-outline" style={{ fontSize: '0.62rem' }}>30 Qs</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span className="badge badge-outline" style={{ fontSize: '0.62rem' }}>30 Qs</span>
+              {showMobilePalette && (
+                <button
+                  type="button"
+                  onClick={() => setShowMobilePalette(false)}
+                  className="sidebar-collapse-btn mobile-palette-close"
+                  aria-label="Close Palette"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Palette Legend */}
@@ -434,7 +462,10 @@ export default function DailyTestView({
               return (
                 <button
                   key={idx}
-                  onClick={() => setCurrentQIndex(idx)}
+                  onClick={() => {
+                    setCurrentQIndex(idx);
+                    setShowMobilePalette(false);
+                  }}
                   className={`${paletteClass} mono`}
                 >
                   {idx + 1}

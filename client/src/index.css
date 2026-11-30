@@ -784,9 +784,59 @@ html, body {
   width: 100%;
 }
 
+.test-palette-panel {
+  padding: 1.25rem;
+  height: fit-content;
+  position: static;
+}
+
+.mobile-palette-toggle {
+  display: none;
+}
+
+.mobile-palette-close {
+  display: none;
+}
+
 @media (max-width: 960px) {
   .daily-test-runner-grid {
-    grid-template-columns: 1fr;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    width: 100%;
+  }
+
+  .mobile-palette-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  /* On mobile: Palette becomes a collapsible tray/drawer rather than overlapping text */
+  .test-palette-panel {
+    display: none;
+    width: 100%;
+    margin-top: 0.5rem;
+  }
+
+  .test-palette-panel.mobile-visible {
+    display: block;
+    animation: fadeInSlide 0.2s ease-out;
+  }
+
+  .mobile-palette-close {
+    display: flex;
+  }
+}
+
+@keyframes fadeInSlide {
+  from {
+    opacity: 0;
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
   }
 }
 
