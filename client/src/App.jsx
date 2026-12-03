@@ -53,13 +53,15 @@ export default function App() {
       try {
         const profile = await api.getMe();
         setUser(profile);
-        refreshGamification();
       } catch (err) {
         console.warn('Session expired or invalid:', err.message);
         api.logout();
         setUser(null);
       }
     }
+
+    // Load dashboard & gamification summary for both authenticated and guest sessions
+    await refreshGamification();
   };
 
   const refreshGamification = async () => {
@@ -82,7 +84,7 @@ export default function App() {
       client_ip: authData.client_ip,
       email: authData.email,
       full_name: authData.full_name || authData.username,
-      target_exam: authData.target_exam || 'SSC CHSL 2026 Dec',
+      target_exam: authData.target_exam || 'SSC CHSL 2026 Tier I',
       analytics: {
         total_questions_attempted: 0,
         total_correct: 0,
@@ -97,6 +99,7 @@ export default function App() {
     setUser(null);
     setDashboardData(null);
     setGamification({ points: 0, current_streak: 0, badges: [] });
+    refreshGamification();
   };
 
   const refreshUserProfile = async () => {
@@ -104,14 +107,14 @@ export default function App() {
       try {
         const profile = await api.getMe();
         setUser(profile);
-        refreshGamification();
       } catch (err) {
         console.error('Failed to refresh user stats:', err);
       }
     }
+    await refreshGamification();
   };
 
-  const dailyTestStatus = dashboardData?.daily_test?.status || 'available';
+  const dailyTestStatus = dashboardData?.daily_test_status || 'available';
 
   return (
     <div className="app-shell">
@@ -123,8 +126,8 @@ export default function App() {
         setCollapsed={setSidebarCollapsed}
         mobileOpen={mobileNavOpen}
         setMobileOpen={setMobileNavOpen}
-        streak={gamification.current_streak || user?.analytics?.current_streak || 0}
-        points={gamification.points || user?.analytics?.points || 0}
+        streak={gamification.current_streak || dashboardData?.current_streak || 0}
+        points={gamification.points || dashboardData?.points || 0}
         dailyTestStatus={dailyTestStatus}
       />
 
@@ -140,12 +143,13 @@ export default function App() {
           onToggleMobileNav={() => setMobileNavOpen(prev => !prev)}
         />
 
-        <main className="container" style={{ flex: 1, padding: '1.25rem 0' }}>
+        <main className="container" style={{ flex: 1, paddingBlock: '1.25rem' }}>
           {/* Main workspace view routing */}
           {activeView === 'dashboard' && (
             <Dashboard
               user={user}
               dashboardData={dashboardData}
+              sectionsData={sectionsData}
               onNavigate={setActiveView}
               onStartDailyTest={() => setActiveView('daily-test')}
               onAcknowledgePenalty={async (missedDate) => {
@@ -157,7 +161,6 @@ export default function App() {
                 }
               }}
               onOpenAuth={() => setIsAuthOpen(true)}
-              onRefreshStats={refreshGamification}
             />
           )}
 
@@ -171,7 +174,7 @@ export default function App() {
           )}
 
           {activeView === 'ga-pyqs' && (
-            <PYQSearch user={user} onAttemptRecorded={refreshUserProfile} />
+            <PYQSearch key="ga-pyqs" user={user} onAttemptRecorded={refreshUserProfile} focusTopics={false} />
           )}
 
           {activeView === 'ga-lucent' && (
@@ -179,30 +182,33 @@ export default function App() {
           )}
 
           {activeView === 'ga-topics' && (
-            <PYQSearch user={user} onAttemptRecorded={refreshUserProfile} />
+            <PYQSearch key="ga-topics" user={user} onAttemptRecorded={refreshUserProfile} focusTopics={true} />
           )}
 
           {activeView === 'english-pyqs' && (
             <EnglishPractice
+              key="english-pyqs"
               user={user}
               onAttemptRecorded={refreshUserProfile}
-              initialFilter="all"
+              initialTopic=""
             />
           )}
 
           {activeView === 'english-topics' && (
             <EnglishPractice
+              key="english-topics"
               user={user}
               onAttemptRecorded={refreshUserProfile}
-              initialFilter="all"
+              initialTopic=""
             />
           )}
 
           {activeView === 'english-vocab' && (
             <EnglishPractice
+              key="english-vocab"
               user={user}
               onAttemptRecorded={refreshUserProfile}
-              initialFilter="Synonyms and antonyms"
+              initialTopic="Synonyms and antonyms"
             />
           )}
 
@@ -230,27 +236,27 @@ export default function App() {
             <div className="card" style={{ maxWidth: '640px', margin: '0 auto' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
                 <div>
-                  <h2 style={{ fontSize: '1.1rem', fontWeight: 700 }}>Account & Application Settings</h2>
-                  <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Preferences for Daily Practice – SSC CHSL</p>
+                  <h2 style={{ fontSize: '1.1rem', fontWeight: 700 }}>Account &amp; Application Settings</h2>
+                  <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Preferences for CBT NOVA – SSC CHSL Portal</p>
                 </div>
               </div>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '1rem' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>Visual Theme</div>
-                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Current mode: {theme === 'dark' ? 'Pure Black' : 'Clean White'}</div>
+                    <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Current mode: {theme === 'dark' ? 'Dark Mode' : 'Modern Light Portal'}</div>
                   </div>
                   <button onClick={toggleTheme} className="btn btn-outline btn-sm">
-                    Toggle Mode
+                    Switch to {theme === 'dark' ? 'Light' : 'Dark'}
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>Account Profile</div>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      {user ? `Signed in as ${user.username} (${user.email || 'No email'})` : 'Guest Mode (Progress stored locally)'}
+                      {user ? `Signed in as ${user.username} (${user.email || 'Active'})` : 'Guest Session (Synced by IP; Sign In to sync across devices)'}
                     </div>
                   </div>
                   {user ? (
@@ -264,11 +270,11 @@ export default function App() {
                   )}
                 </div>
 
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
                   <div>
                     <div style={{ fontWeight: 600, fontSize: '0.85rem' }}>Daily Test Rules</div>
                     <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-                      30 questions daily: 10 English PYQs + 10 GA PYQs + 10 Lucent Questions. Reset at midnight UTC.
+                      30 questions daily: 10 English PYQs + 10 GA PYQs + 10 Lucent Questions. Resets at 00:00 UTC.
                     </div>
                   </div>
                 </div>
@@ -277,10 +283,10 @@ export default function App() {
           )}
         </main>
 
-        <footer style={{ borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-main)', padding: '1.25rem 0', fontSize: '0.72rem', color: 'var(--text-muted)', transition: 'background-color 0.2s ease, border-color 0.2s ease' }}>
+        <footer style={{ borderTop: '1px solid var(--border-subtle)', background: 'var(--bg-card)', padding: '1.25rem 0', fontSize: '0.74rem', color: 'var(--text-muted)', transition: 'background-color 0.2s ease, border-color 0.2s ease' }}>
           <div className="container" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-            <div>Daily Practice – SSC CHSL Intelligent Assistant</div>
-            <div>General Awareness (12,968 PYQs + 672p Lucent) &amp; English (3,240 PYQs) Active</div>
+            <div>CBT NOVA – SSC CHSL Intelligent Exam Portal</div>
+            <div>General Awareness (2,158 Clean PYQs + 672p Lucent) &amp; English (3,198 PYQs) Active</div>
           </div>
         </footer>
       </div>

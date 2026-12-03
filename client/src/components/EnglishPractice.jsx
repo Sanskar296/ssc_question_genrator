@@ -8,15 +8,13 @@ import {
   ChevronRight,
   Calendar,
   CheckCircle2,
-  FileText,
-  RotateCcw,
-  Sparkles
+  FileText
 } from 'lucide-react';
 import { api } from '../api';
 
 const QUESTIONS_PER_PAGE = 10;
 
-export default function EnglishPractice({ user, onAttemptRecorded, initialTopic = '' }) {
+export default function EnglishPractice({ onAttemptRecorded, initialTopic = '' }) {
   const [topics, setTopics] = useState([]);
   const [selectedTopic, setSelectedTopic] = useState(initialTopic);
   const [query, setQuery] = useState('');
@@ -28,6 +26,10 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
   const [userAnswers, setUserAnswers] = useState({});
   const [currentPage, setCurrentPage] = useState(1);
   const [justAttemptedIds, setJustAttemptedIds] = useState(new Set());
+
+  useEffect(() => {
+    setSelectedTopic(initialTopic || '');
+  }, [initialTopic]);
 
   useEffect(() => {
     loadTopics();
@@ -79,16 +81,15 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
   const handlePageChange = (newPage) => {
     setCurrentPage(newPage);
     setVisibleCount(1);
-    window.scrollTo({ top: 300, behavior: 'smooth' });
+    window.scrollTo({ top: 120, behavior: 'smooth' });
   };
 
   const handleSelectOption = async (q, optionText) => {
     if (userAnswers[q.id]) return;
 
-    // Check correctness
     const cleanUser = optionText.trim().toLowerCase();
     const cleanCorrect = (q.correct_answer || '').trim().toLowerCase();
-    const isCorrect = cleanUser === cleanCorrect || cleanUser.endsWith(cleanCorrect) || cleanCorrect.endsWith(cleanUser);
+    const isCorrect = Boolean(cleanCorrect && cleanUser === cleanCorrect);
 
     setUserAnswers(prev => ({
       ...prev,
@@ -97,7 +98,6 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
 
     setJustAttemptedIds(prev => new Set(prev).add(q.id));
 
-    // Save attempt to MongoDB
     try {
       await api.recordAttempt({
         question_id: q.id,
@@ -126,18 +126,19 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
   const startIndex = (currentPage - 1) * QUESTIONS_PER_PAGE;
   const pageQuestions = results.slice(startIndex, startIndex + QUESTIONS_PER_PAGE);
   const renderQuestions = pageQuestions.slice(0, visibleCount);
+  const totalCount = topics.reduce((sum, t) => sum + (t.count || 0), 0) || 3198;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* Search & Topic Selector */}
-      <div className="card" style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            <h2 style={{ fontSize: '1.15rem', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FileText size={18} /> English Language & Comprehension Practice
+            <h2 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <FileText size={18} style={{ color: 'var(--accent-green)' }} /> English Language &amp; Comprehension Practice
             </h2>
             <p style={{ margin: '4px 0 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-              3,198 genuine SSC CHSL English questions with verified official answers across 13 syllabus topics.
+              {totalCount.toLocaleString()} genuine SSC CHSL English questions with verified official answers across {topics.length || 13} syllabus topics.
             </p>
           </div>
           <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
@@ -175,7 +176,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
               onClick={() => setSelectedTopic('')}
               className={`chip ${selectedTopic === '' ? 'active' : ''}`}
             >
-              All Topics (3,198)
+              All Topics ({totalCount.toLocaleString()})
             </button>
             {topics.map((t) => (
               <button
@@ -191,11 +192,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
       </div>
 
       {/* Error Notice */}
-      {error && (
-        <div style={{ background: '#1c1111', border: '1px solid #552222', color: '#ffaaaa', padding: '10px 14px', borderRadius: '8px', fontSize: '0.8rem' }}>
-          {error}
-        </div>
-      )}
+      {error && <div className="error-banner">{error}</div>}
 
       {/* Loading Spinner */}
       {loading && (
@@ -205,10 +202,16 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
         </div>
       )}
 
+      {/* Empty state */}
+      {!loading && hasSearched && results.length === 0 && (
+        <div className="card" style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+          No English questions found for your query. Try clearing the search filter.
+        </div>
+      )}
+
       {/* Results List */}
       {!loading && results.length > 0 && (
         <div>
-          {/* Header Row */}
           <div style={{
             display: 'flex',
             justifyContent: 'space-between',
@@ -220,7 +223,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
             marginBottom: '1rem'
           }}>
             <div>
-              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)', letterSpacing: '-0.01em' }}>
+              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
                 {selectedTopic || "All English Topics"}
               </div>
               <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '2px' }}>
@@ -228,7 +231,6 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
               </div>
             </div>
 
-            {/* Pagination Controls */}
             {totalPages > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
@@ -252,7 +254,6 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
             )}
           </div>
 
-          {/* Question Cards */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {renderQuestions.map((q, idx) => {
               const currentNum = startIndex + idx + 1;
@@ -261,7 +262,6 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
 
               return (
                 <div key={q.id || idx} className="question-card">
-                  {/* Metadata Row */}
                   <div className="question-header">
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
@@ -271,19 +271,15 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
                         {q.topic}
                       </span>
                       {q.exam_date && (
-                        <span className="badge badge-outline" style={{ fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <span className="badge badge-outline mono" style={{ fontSize: '0.68rem' }}>
                           <Calendar size={10} /> {q.exam_date}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Question Text */}
-                  <div className="question-title">
-                    {q.question}
-                  </div>
+                  <div className="question-title">{q.question}</div>
 
-                  {/* Options */}
                   <div className="options-list">
                     {(q.options || []).map((opt, oIdx) => {
                       const letter = String.fromCharCode(65 + oIdx);
@@ -292,7 +288,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
                       if (answerState) {
                         const cleanOpt = opt.trim().toLowerCase();
                         const cleanCorrect = (q.correct_answer || '').trim().toLowerCase();
-                        const isThisCorrect = cleanOpt === cleanCorrect || cleanOpt.endsWith(cleanCorrect) || cleanCorrect.endsWith(cleanOpt);
+                        const isThisCorrect = Boolean(cleanCorrect && cleanOpt === cleanCorrect);
 
                         if (isThisCorrect) {
                           btnClass += ' selected-correct';
@@ -308,25 +304,24 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
                           onClick={() => handleSelectOption(q, opt)}
                           className={btnClass}
                         >
-                          <span className="option-prefix">{letter}.</span>
+                          <span className="option-letter">{letter}</span>
                           <span style={{ flex: 1 }}>{opt}</span>
                         </button>
                       );
                     })}
                   </div>
 
-                  {/* Answer Feedback & Explanation */}
                   {answerState && (
                     <div className="explanation-box">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: answerState.isCorrect ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                           {answerState.isCorrect ? <Check size={14} /> : <X size={14} />}
                           <span>{answerState.isCorrect ? "Correct Answer!" : "Incorrect Selection"}</span>
                         </div>
                         {isJustAttempted && (
                           <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                             <CheckCircle2 size={12} />
-                            <span>Saved to <strong>My Progress</strong></span>
+                            <span>Saved to <strong>My Results</strong></span>
                           </span>
                         )}
                       </div>
@@ -345,7 +340,6 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
             })}
           </div>
 
-          {/* Bottom Pagination Bar */}
           {totalPages > 1 && (
             <div style={{
               display: 'flex',
@@ -354,7 +348,8 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
               gap: '12px',
               marginTop: '1.5rem',
               paddingTop: '1rem',
-              borderTop: '1px solid var(--border-subtle)'
+              borderTop: '1px solid var(--border-subtle)',
+              flexWrap: 'wrap'
             }}>
               <button
                 disabled={currentPage === 1}
@@ -362,7 +357,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
                 className="btn btn-secondary btn-sm"
               >
                 <ChevronLeft size={14} />
-                <span>Previous 10 Questions</span>
+                <span>Previous 10</span>
               </button>
               <span className="mono" style={{ fontSize: '0.8rem' }}>
                 Page <strong>{currentPage}</strong> of <strong>{totalPages}</strong>
@@ -372,7 +367,7 @@ export default function EnglishPractice({ user, onAttemptRecorded, initialTopic 
                 onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
                 className="btn btn-secondary btn-sm"
               >
-                <span>Next 10 Questions</span>
+                <span>Next 10</span>
                 <ChevronRight size={14} />
               </button>
             </div>

@@ -2,19 +2,16 @@ import React from 'react';
 import {
   Calendar,
   Flame,
-  Zap,
-  Target,
-  ArrowRight,
   TrendingUp,
   Award,
   AlertTriangle,
-  BookOpen,
   CheckCircle2,
-  Clock,
   Sparkles,
   Layers,
-  HelpCircle,
-  Megaphone
+  Megaphone,
+  ArrowRight,
+  LogIn,
+  Zap
 } from 'lucide-react';
 
 export default function Dashboard({
@@ -22,16 +19,23 @@ export default function Dashboard({
   onNavigate,
   onStartDailyTest,
   onAcknowledgePenalty,
+  onOpenAuth,
   user
 }) {
   const data = dashboardData || {};
   const penalty = data.penalty_alert;
   const recentTests = data.recent_activity || [];
 
-  const accuracy = user?.analytics?.overall_accuracy_pct || data?.accuracy_overall || 0;
-  const streak = data.current_streak || user?.analytics?.current_streak || 0;
-  const points = data.points || user?.analytics?.points || 0;
-  const testsCompleted = user?.analytics?.total_tests_completed || (recentTests.length > 0 ? recentTests.length : 0);
+  const accuracy =
+    data.overall_accuracy_pct !== undefined && data.overall_accuracy_pct > 0
+      ? data.overall_accuracy_pct
+      : (user?.analytics?.overall_accuracy_pct || 0);
+
+  const streak = data.current_streak || 0;
+  const points = data.points || 0;
+  const testsCompleted = data.total_tests_completed || recentTests.length || 0;
+  const gaBankCount = data.subject_progress?.general_awareness?.questions_bank || 2158;
+  const engBankCount = data.subject_progress?.english?.questions_bank || 3198;
 
   const formattedDate = new Date().toLocaleDateString('en-US', {
     month: 'short',
@@ -44,7 +48,7 @@ export default function Dashboard({
       {/* Highlighted Missed-Test Dialogue (Warning Banner) */}
       {penalty && !penalty.acknowledged && (
         <div className="penalty-dialogue-banner">
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', width: '100%' }}>
             <div className="penalty-icon-box">
               <AlertTriangle size={20} />
             </div>
@@ -62,10 +66,10 @@ export default function Dashboard({
                   className="btn btn-primary btn-sm"
                 >
                   <Sparkles size={14} />
-                  <span>Start Today's Test & Recover Streak</span>
+                  <span>Start Today's Test &amp; Recover Streak</span>
                 </button>
                 <button
-                  onClick={() => onAcknowledgePenalty(penalty.missed_date)}
+                  onClick={() => onAcknowledgePenalty && onAcknowledgePenalty(penalty.missed_date)}
                   className="btn btn-secondary btn-sm"
                 >
                   Acknowledge
@@ -79,7 +83,7 @@ export default function Dashboard({
       {/* Top Welcome Title & Live Date */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
         <div>
-          <h1 style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--text-main)', letterSpacing: '-0.02em', margin: 0 }}>
+          <h1 style={{ fontSize: 'clamp(1.2rem, 2.5vw, 1.45rem)', fontWeight: 800, color: 'var(--text-main)', letterSpacing: '-0.02em', margin: 0 }}>
             Dashboard
           </h1>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
@@ -87,30 +91,37 @@ export default function Dashboard({
           </p>
         </div>
 
-        {/* Date pill with calendar icon */}
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-          <Calendar size={14} style={{ color: '#2563eb' }} />
-          <span>{formattedDate}</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {!user && onOpenAuth && (
+            <button onClick={onOpenAuth} className="btn btn-outline btn-sm">
+              <LogIn size={13} />
+              <span>Sign In to Sync</span>
+            </button>
+          )}
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '6px 12px', background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-md)', fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-muted)' }}>
+            <Calendar size={14} style={{ color: 'var(--primary-blue)' }} />
+            <span>{formattedDate}</span>
+          </div>
         </div>
       </div>
 
       {/* Hero Exam Challenge Announcement Banner */}
       <div className="hero-challenge-card">
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', maxWidth: '720px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', maxWidth: '720px', flex: '1 1 300px' }}>
           <div style={{ width: '44px', height: '44px', borderRadius: 'var(--radius-md)', background: '#2563eb', color: '#ffffff', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, boxShadow: '0 4px 8px rgba(37,99,235,0.25)' }}>
             <Megaphone size={22} />
           </div>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
-                Daily Subject Challenge is Live!
+                {data.daily_test_status === 'completed' ? "Today's Challenge Completed!" : "Daily Subject Challenge is Live!"}
               </span>
-              <span className="badge badge-active" style={{ fontSize: '0.62rem' }}>
-                30 Questions • 30 Mins
+              <span className={`badge ${data.daily_test_status === 'completed' ? 'badge-success' : 'badge-active'}`} style={{ fontSize: '0.64rem' }}>
+                {data.daily_test_status === 'completed' ? 'Completed' : '30 Questions • 30 Mins'}
               </span>
             </div>
             <p style={{ fontSize: '0.82rem', color: 'var(--text-muted)', margin: '4px 0 10px 0', lineHeight: 1.4 }}>
-              Test your knowledge across 10 English PYQs + 10 General Awareness PYQs + 10 Lucent GK facts and earn +20 pts.
+              Test your knowledge across 10 English PYQs + 10 General Awareness PYQs + 10 Lucent GK facts and earn +20 pts completion bonus.
             </p>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="badge badge-outline" style={{ fontSize: '0.7rem' }}>English (10 Qs)</span>
@@ -125,7 +136,13 @@ export default function Dashboard({
           className="btn btn-primary"
           style={{ padding: '10px 20px', fontSize: '0.88rem' }}
         >
-          <span>Join Challenge</span>
+          <span>
+            {data.daily_test_status === 'completed'
+              ? 'Review Today’s Result'
+              : data.daily_test_status === 'in_progress'
+                ? 'Resume Challenge'
+                : 'Join Challenge'}
+          </span>
           <ArrowRight size={15} />
         </button>
       </div>
@@ -134,12 +151,12 @@ export default function Dashboard({
       <div className="metrics-grid">
         <div className="metric-card">
           <div className="metric-icon-box" style={{ background: '#eff6ff', color: '#2563eb' }}>
-            <Layers size={20} />
+            <Zap size={20} />
           </div>
           <div>
-            <div className="metric-label">Active Modules</div>
-            <div className="metric-value">2</div>
-            <div className="metric-sub">GA &amp; English Language</div>
+            <div className="metric-label">Total Points</div>
+            <div className="metric-value mono">{points}</div>
+            <div className="metric-sub">Leaderboard &amp; milestones</div>
           </div>
         </div>
 
@@ -149,8 +166,8 @@ export default function Dashboard({
           </div>
           <div>
             <div className="metric-label">Tests Completed</div>
-            <div className="metric-value">{testsCompleted}</div>
-            <div className="metric-sub">Daily tests finalized</div>
+            <div className="metric-value mono">{testsCompleted}</div>
+            <div className="metric-sub">Weekly rate: {data.weekly_completion_rate || 0}%</div>
           </div>
         </div>
 
@@ -161,7 +178,7 @@ export default function Dashboard({
           <div>
             <div className="metric-label">Daily Streak</div>
             <div className="metric-value mono">{streak}d</div>
-            <div className="metric-sub">Personal consistency</div>
+            <div className="metric-sub">Best: {data.longest_streak || streak}d</div>
           </div>
         </div>
 
@@ -172,30 +189,28 @@ export default function Dashboard({
           <div>
             <div className="metric-label">Average Accuracy</div>
             <div className="metric-value mono">{accuracy}%</div>
-            <div className="metric-sub">Across all subjects</div>
+            <div className="metric-sub">Across attempted tests</div>
           </div>
         </div>
       </div>
 
-      {/* Performance Overview & Weak Subject Highlights */}
+      {/* Performance Overview & Subject Preparation Status */}
       <div className="performance-grid">
-        {/* Left: Last Exam Performance Circular Gauge */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
             <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main)' }}>
-              Last Exam Performance
+              Exam Performance Overview
             </h3>
             <button
               onClick={() => onNavigate('history')}
-              style={{ background: 'none', border: 'none', color: '#2563eb', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
+              style={{ background: 'none', border: 'none', color: 'var(--primary-blue)', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
             >
               View all
             </button>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '24px', flexWrap: 'wrap' }}>
-            {/* Visual Progress Dial */}
-            <div style={{ position: 'relative', width: '100px', height: '100px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+            <div style={{ position: 'relative', width: '100px', height: '100px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <svg width="100" height="100" viewBox="0 0 36 36">
                 <path
                   d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
@@ -208,21 +223,23 @@ export default function Dashboard({
                   fill="none"
                   stroke="#2563eb"
                   strokeWidth="3.2"
-                  strokeDasharray={`${Math.max(accuracy, 5)}, 100`}
+                  strokeDasharray={`${Math.min(100, Math.max(accuracy, 0))}, 100`}
                 />
               </svg>
               <div style={{ position: 'absolute', textAlign: 'center' }}>
-                <div style={{ fontSize: '1.2rem', fontWeight: 800, lineHeight: 1 }} className="mono">{accuracy}%</div>
-                <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)' }}>Score</div>
+                <div style={{ fontSize: '1.15rem', fontWeight: 800, lineHeight: 1 }} className="mono">{accuracy}%</div>
+                <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)' }}>Accuracy</div>
               </div>
             </div>
 
-            <div>
+            <div style={{ flex: 1, minWidth: '180px' }}>
               <div style={{ fontSize: '0.92rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                SSC CHSL Tier-I Practice
+                {data.target_exam || 'SSC CHSL Tier-I Practice'}
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                {recentTests.length > 0 ? `Latest: ${recentTests[0].date || recentTests[0].test_date}` : 'No daily test attempts submitted today.'}
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                {recentTests.length > 0
+                  ? `Latest attempt (${recentTests[0].test_date}): ${recentTests[0].accuracy_pct}% accuracy`
+                  : 'No daily test attempts submitted yet.'}
               </div>
               <button
                 onClick={() => onNavigate('daily-test')}
@@ -235,7 +252,6 @@ export default function Dashboard({
           </div>
         </div>
 
-        {/* Right: Weak Areas & Focus Topics */}
         <div className="card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem' }}>
             <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main)' }}>
@@ -246,28 +262,28 @@ export default function Dashboard({
 
           <div style={{ display: 'flex', flexDirection: 'column' }}>
             <div className="subject-bar-item">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#2563eb' }} />
-                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>General Awareness (PYQs + Lucent)</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#2563eb', flexShrink: 0 }} />
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>General Awareness ({gaBankCount.toLocaleString()} PYQs + Lucent)</span>
               </div>
               <button
                 onClick={() => onNavigate('ga-pyqs')}
                 className="btn btn-outline btn-sm"
-                style={{ padding: '3px 8px', fontSize: '0.7rem' }}
+                style={{ padding: '4px 10px', fontSize: '0.72rem' }}
               >
                 Practice PYQs
               </button>
             </div>
 
             <div className="subject-bar-item">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981' }} />
-                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>English Language (3,198 PYQs)</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#10b981', flexShrink: 0 }} />
+                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>English Language ({engBankCount.toLocaleString()} PYQs)</span>
               </div>
               <button
                 onClick={() => onNavigate('english-pyqs')}
                 className="btn btn-outline btn-sm"
-                style={{ padding: '3px 8px', fontSize: '0.7rem' }}
+                style={{ padding: '4px 10px', fontSize: '0.72rem' }}
               >
                 Practice PYQs
               </button>
@@ -278,7 +294,7 @@ export default function Dashboard({
                 <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--text-dim)' }} />
                 <span style={{ fontSize: '0.82rem', color: 'var(--text-dim)' }}>General Intelligence</span>
               </div>
-              <span className="badge badge-inactive" style={{ fontSize: '0.6rem' }}>Coming Soon</span>
+              <span className="badge badge-inactive" style={{ fontSize: '0.62rem' }}>Coming Soon</span>
             </div>
 
             <div className="subject-bar-item">
@@ -286,7 +302,7 @@ export default function Dashboard({
                 <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--text-dim)' }} />
                 <span style={{ fontSize: '0.82rem', color: 'var(--text-dim)' }}>Quantitative Aptitude</span>
               </div>
-              <span className="badge badge-inactive" style={{ fontSize: '0.6rem' }}>Coming Soon</span>
+              <span className="badge badge-inactive" style={{ fontSize: '0.62rem' }}>Coming Soon</span>
             </div>
           </div>
         </div>
@@ -294,7 +310,7 @@ export default function Dashboard({
 
       {/* Recent Test Attempts History Table */}
       <div className="card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h3 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-main)' }}>
               Recent Test Attempts
@@ -310,7 +326,7 @@ export default function Dashboard({
         </div>
 
         {recentTests.length === 0 ? (
-          <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+          <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
             <CheckCircle2 size={32} style={{ margin: '0 auto 8px auto', opacity: 0.4 }} />
             <p style={{ fontSize: '0.85rem' }}>No recent tests recorded yet.</p>
             <button
@@ -323,12 +339,12 @@ export default function Dashboard({
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', minWidth: '520px' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left', color: 'var(--text-muted)', fontSize: '0.72rem', textTransform: 'uppercase' }}>
                   <th style={{ padding: '8px 12px' }}>Date</th>
                   <th style={{ padding: '8px 12px' }}>Test Type</th>
-                  <th style={{ padding: '8px 12px' }}>Score</th>
+                  <th style={{ padding: '8px 12px' }}>Correct</th>
                   <th style={{ padding: '8px 12px' }}>Accuracy</th>
                   <th style={{ padding: '8px 12px' }}>Points Earned</th>
                   <th style={{ padding: '8px 12px', textAlign: 'right' }}>Action</th>
@@ -336,29 +352,31 @@ export default function Dashboard({
               </thead>
               <tbody>
                 {recentTests.slice(0, 5).map((test, idx) => (
-                  <tr key={idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                  <tr key={test.id || idx} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
                     <td style={{ padding: '10px 12px', fontWeight: 600 }}>{test.test_date || test.date}</td>
                     <td style={{ padding: '10px 12px' }}>
                       <span className="badge badge-active" style={{ fontSize: '0.65rem' }}>
-                        Daily 30Q Test
+                        Daily {test.total_questions || 30}Q Test
                       </span>
                     </td>
-                    <td style={{ padding: '10px 12px' }} className="mono">{test.score || test.correct_count || 0}/30</td>
+                    <td style={{ padding: '10px 12px' }} className="mono">
+                      {test.correct_answers ?? Math.round((test.score || 0) / 2)}/{test.total_questions || 30}
+                    </td>
                     <td style={{ padding: '10px 12px' }}>
                       <span className="badge badge-outline" style={{ fontSize: '0.68rem' }}>
                         {test.accuracy_pct || 0}%
                       </span>
                     </td>
-                    <td style={{ padding: '10px 12px', color: '#2563eb', fontWeight: 700 }}>
-                      +{test.points_earned || 20} pts
+                    <td style={{ padding: '10px 12px', color: 'var(--primary-blue)', fontWeight: 700 }} className="mono">
+                      +{test.points_earned ?? 20} pts
                     </td>
                     <td style={{ padding: '10px 12px', textAlign: 'right' }}>
                       <button
-                        onClick={() => onNavigate('daily-test')}
+                        onClick={() => onNavigate('history')}
                         className="btn btn-secondary btn-sm"
-                        style={{ padding: '3px 8px', fontSize: '0.7rem' }}
+                        style={{ padding: '4px 10px', fontSize: '0.72rem' }}
                       >
-                        View
+                        Review
                       </button>
                     </td>
                   </tr>

@@ -25,27 +25,32 @@ const QUESTIONS_PER_PAGE = 10;
 function sanitizeOption(raw) {
   if (!raw) return '';
   const firstValid = String(raw).split('\n')[0].trim();
-  return firstValid.replace(/^(?:\(?\s*[1-4a-dA-D]\s*[\.\)]|\b[1-4a-dA-D]\.\s*)\s*/, '').trim();
+  return firstValid.replace(/^(?:\(?\s*[1-4a-dA-D]\s*[.)]|\b[1-4a-dA-D]\.\s*)\s*/, '').trim();
 }
 
-export default function PYQSearch({ user, onAttemptRecorded }) {
+export default function PYQSearch({ onAttemptRecorded, focusTopics = false }) {
   const [query, setQuery] = useState('');
-  const [selectedTopic, setSelectedTopic] = useState('');
+  const [selectedTopic, setSelectedTopic] = useState(focusTopics ? GA_TOPICS[0] : '');
   const [loading, setLoading] = useState(false);
   const [results, setResults] = useState([]);
-  const [visibleCount, setVisibleCount] = useState(0); // Progressive render counter
+  const [visibleCount, setVisibleCount] = useState(0);
   const [hasSearched, setHasSearched] = useState(false);
   const [error, setError] = useState('');
   const [userAnswers, setUserAnswers] = useState({});
   const [currentPage, setCurrentPage] = useState(1);
   const [justAttemptedIds, setJustAttemptedIds] = useState(new Set());
 
-  // Progressive rendering: render questions one by one smoothly with zero freezing
+  // Load initial PYQs cleanly on mount
+  useEffect(() => {
+    handleSearch('', focusTopics ? GA_TOPICS[0] : '');
+  }, [focusTopics]);
+
+  // Progressive rendering
   useEffect(() => {
     if (visibleCount < QUESTIONS_PER_PAGE && results.length > 0) {
       const timer = setTimeout(() => {
         setVisibleCount(prev => Math.min(prev + 1, QUESTIONS_PER_PAGE));
-      }, 40); // renders next question smoothly every 40ms
+      }, 35);
       return () => clearTimeout(timer);
     }
   }, [visibleCount, results.length, currentPage]);
@@ -58,12 +63,11 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
     setLoading(true);
     setError('');
     setCurrentPage(1);
-    setVisibleCount(0); // Reset for progressive rendering
+    setVisibleCount(0);
 
     try {
-      // Direct in-memory extraction (instant <5ms)
       const res = await api.searchPYQs(searchTerm, t || null, null, 500);
-      
+
       const cleanedQuestions = (res.questions || []).filter(item => {
         const text = (item.question || '').trim();
         return text.length >= 15 && !text.toLowerCase().startsWith('question ');
@@ -82,7 +86,6 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
 
       setResults(cleanedQuestions);
       setHasSearched(true);
-      // Start rendering first question immediately
       setVisibleCount(1);
     } catch (err) {
       setError(err.message || 'Failed to search questions');
@@ -93,8 +96,8 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
 
   const handlePageChange = (newPage) => {
     setCurrentPage(newPage);
-    setVisibleCount(1); // Render one by one progressively on new page
-    window.scrollTo({ top: 380, behavior: 'smooth' });
+    setVisibleCount(1);
+    window.scrollTo({ top: 120, behavior: 'smooth' });
   };
 
   const handleSelectOption = async (q, optionText) => {
@@ -102,67 +105,59 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
 
     const chosen = sanitizeOption(optionText).toLowerCase();
     const correctClean = sanitizeOption(q.correct_answer || '').toLowerCase();
-
-    let isCorrect = false;
-    if (correctClean) {
-      isCorrect = chosen === correctClean ||
-        chosen.includes(correctClean) ||
-        correctClean.includes(chosen);
-    }
+    const isCorrect = Boolean(correctClean && chosen === correctClean);
 
     setUserAnswers(prev => ({
       ...prev,
       [q.id]: { selected: optionText, isCorrect }
     }));
 
-    // Mark as just attempted
     setJustAttemptedIds(prev => new Set([...prev, q.id]));
 
-    if (user) {
-      try {
-        await api.recordAttempt({
-          question_id: q.id,
-          question_type: "pyq",
-          subject: q.subject || "General Awareness",
-          topic: q.topic || "General Awareness",
-          user_selected_option: optionText,
-          correct_option: q.correct_answer || "N/A",
-          is_correct: isCorrect,
-          time_spent_seconds: 15.0,
-          question_text: q.question,
-          options: q.options,
-          exam_date: q.exam_date,
-          repetition_count: q.repetition_count || 1
-        });
-        if (onAttemptRecorded) onAttemptRecorded();
-      } catch (err) {
-        console.error("Attempt log notice:", err);
-      }
+    try {
+      await api.recordAttempt({
+        question_id: q.id,
+        question_type: "pyq",
+        subject: q.subject || "General Awareness",
+        topic: q.topic || "General Awareness",
+        user_selected_option: optionText,
+        correct_option: q.correct_answer || "N/A",
+        is_correct: isCorrect,
+        time_spent_seconds: 15.0,
+        question_text: q.question,
+        options: q.options,
+        exam_date: q.exam_date,
+        repetition_count: q.repetition_count || 1
+      });
+      if (onAttemptRecorded) onAttemptRecorded();
+    } catch (err) {
+      console.error("Attempt log notice:", err);
     }
   };
 
-  // Pagination Calculations
   const totalPages = Math.ceil(results.length / QUESTIONS_PER_PAGE);
   const startIndex = (currentPage - 1) * QUESTIONS_PER_PAGE;
   const pageQuestions = results.slice(startIndex, startIndex + QUESTIONS_PER_PAGE);
   const displayedQuestions = pageQuestions.slice(0, visibleCount);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* Search Header Panel */}
       <div className="card">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-          <h2 style={{ fontSize: '1rem', fontWeight: 700 }}>General Awareness PYQ Bank (25 Qs / Shift)</h2>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+          <h2 style={{ fontSize: '1.05rem', fontWeight: 800 }}>
+            {focusTopics ? 'General Awareness Topic-wise Practice' : 'General Awareness PYQ Bank'}
+          </h2>
           <span className="badge badge-outline">10 Questions / Screen</span>
         </div>
-        <p style={{ fontSize: '0.78rem', color: '#888888', marginBottom: '14px' }}>
-          English questions are prioritized first, alongside repeated exam questions. Each question is labelled with its exact exam date (e.g. <strong>07-09-2024</strong>).
+        <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginBottom: '14px' }}>
+          English questions are prioritized alongside frequently repeated exam questions. Each card shows its exam date (e.g. <strong>07-09-2024</strong>).
         </p>
 
         {/* Input Bar */}
         <div className="input-group" style={{ marginBottom: '14px' }}>
           <div style={{ position: 'relative', flex: 1 }}>
-            <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#666666' }} />
+            <Search size={16} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
             <input
               type="text"
               value={query}
@@ -180,7 +175,7 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
 
         {/* Topic Filter Chips */}
         <div>
-          <div style={{ fontSize: '0.74rem', color: '#888888', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
+          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
             <Filter size={12} />
             <span>Select Topic (Instant Direct Extraction):</span>
           </div>
@@ -205,28 +200,24 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
       </div>
 
       {/* Error */}
-      {error && (
-        <div style={{ background: '#1c1111', border: '1px solid #552222', color: '#ffaaaa', padding: '10px 14px', borderRadius: '8px', fontSize: '0.8rem' }}>
-          {error}
-        </div>
-      )}
+      {error && <div className="error-banner">{error}</div>}
 
       {/* Loading Spinner */}
       {loading && (
         <div className="card" style={{ padding: '3rem', textAlign: 'center' }}>
           <div className="spinner" style={{ marginBottom: '12px' }}></div>
-          <div style={{ fontSize: '0.82rem', color: '#888888' }}>Extracting verified questions from dataset...</div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>Extracting verified questions from dataset...</div>
         </div>
       )}
 
       {/* Empty State */}
       {!loading && hasSearched && results.length === 0 && (
-        <div className="card" style={{ padding: '2.5rem', textAlign: 'center', color: '#888888', fontSize: '0.85rem' }}>
+        <div className="card" style={{ padding: '2.5rem', textAlign: 'center', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
           No questions found matching your search. Try different keywords or select a topic chip above.
         </div>
       )}
 
-      {/* Results Header: Clean Topic Heading Only Above Questions Start */}
+      {/* Results Header & Question Cards */}
       {!loading && results.length > 0 && (
         <div>
           <div style={{
@@ -240,22 +231,20 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
             marginBottom: '1rem'
           }}>
             <div>
-              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)', letterSpacing: '-0.01em' }}>
+              <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text-main)' }}>
                 {selectedTopic || "General Awareness"}
               </div>
               <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)', marginTop: '2px' }}>
-                Showing <strong>{startIndex + 1}–{Math.min(startIndex + pageQuestions.length, results.length)}</strong> of <strong>{results.length}</strong> questions • English Prioritized • 25 Qs/Shift Bank
+                Showing <strong>{startIndex + 1}–{Math.min(startIndex + pageQuestions.length, results.length)}</strong> of <strong>{results.length}</strong> questions
               </div>
             </div>
 
-            {/* Pagination Controls in Header */}
             {totalPages > 1 && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
                   disabled={currentPage === 1}
                   onClick={() => handlePageChange(Math.max(1, currentPage - 1))}
                   className="btn btn-secondary btn-sm"
-                  style={{ padding: '4px 8px' }}
                 >
                   <ChevronLeft size={14} />
                   <span>Prev</span>
@@ -267,7 +256,6 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
                   disabled={currentPage === totalPages}
                   onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
                   className="btn btn-secondary btn-sm"
-                  style={{ padding: '4px 8px' }}
                 >
                   <span>Next</span>
                   <ChevronRight size={14} />
@@ -276,7 +264,6 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
             )}
           </div>
 
-          {/* Progressive 1-by-1 Questions Rendering */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {displayedQuestions.map((q, localIdx) => {
               const globalIdx = startIndex + localIdx;
@@ -284,56 +271,44 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
               const isJustAttempted = justAttemptedIds.has(q.id);
 
               return (
-                <div key={q.id || globalIdx} className="question-card" style={{ animation: 'fadeIn 0.25s ease-in-out' }}>
-                  {/* Clean Question Prompt with Date Label and Repetition Count */}
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '12px', marginBottom: '1rem' }}>
-                    <div className="question-title" style={{ marginBottom: 0, flex: 1 }}>
-                      <span style={{ fontWeight: 800, marginRight: '8px' }}>Q{globalIdx + 1}.</span>
-                      {q.question}
-                    </div>
+                <div key={q.id || globalIdx} className="question-card">
+                  <div className="question-header">
+                    <span className="badge badge-active">Q{globalIdx + 1}</span>
 
-                    {/* Metadata Tags: Exact Exam Date & Repetition Badge */}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', shrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                       {q.repetition_count > 1 && (
                         <span
                           className="badge badge-active"
                           title={`Repeated ${q.repetition_count} times in SSC CHSL exam papers`}
-                          style={{ fontSize: '0.65rem', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                          style={{ fontSize: '0.68rem' }}
                         >
                           <Repeat size={10} />
                           <span>Repeated {q.repetition_count}x</span>
                         </span>
                       )}
 
-                      {/* Exact Date Label */}
-                      <span
-                        className="badge badge-outline"
-                        style={{
-                          fontSize: '0.72rem',
-                          fontFamily: 'var(--font-mono)',
-                          padding: '3px 8px',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '4px',
-                          color: 'var(--text-main)'
-                        }}
-                      >
+                      <span className="badge badge-outline mono" style={{ fontSize: '0.7rem' }}>
                         <Calendar size={11} />
                         <span>{q.exam_date}</span>
                       </span>
                     </div>
                   </div>
 
-                  {/* Options */}
+                  <div className="question-title">{q.question}</div>
+
                   {q.options && q.options.length > 0 && (
                     <div className="options-list">
                       {q.options.map((opt, oIdx) => {
+                        const chosenClean = sanitizeOption(opt).toLowerCase();
+                        const correctClean = sanitizeOption(q.correct_answer || '').toLowerCase();
+                        const isThisCorrect = Boolean(correctClean && chosenClean === correctClean);
+
                         let btnClass = "option-button";
                         if (answerState) {
-                          if (answerState.selected === opt) {
-                            btnClass += answerState.isCorrect ? " selected-correct" : " selected-wrong";
-                          } else if (q.correct_answer && opt.toLowerCase().includes(q.correct_answer.toLowerCase())) {
+                          if (isThisCorrect) {
                             btnClass += " selected-correct";
+                          } else if (answerState.selected === opt) {
+                            btnClass += " selected-wrong";
                           }
                         }
 
@@ -344,28 +319,26 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
                             onClick={() => handleSelectOption(q, opt)}
                             className={btnClass}
                           >
-                            <span className="option-prefix">{String.fromCharCode(65 + oIdx)}.</span>
-                            <span>{opt}</span>
+                            <span className="option-letter">{String.fromCharCode(65 + oIdx)}</span>
+                            <span style={{ flex: 1 }}>{opt}</span>
                           </button>
                         );
                       })}
                     </div>
                   )}
 
-                  {/* Answer State Feedback & Move to Attempted Indicator */}
                   {answerState && (
                     <div className="explanation-box">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 700, color: answerState.isCorrect ? 'var(--accent-green)' : 'var(--accent-red)' }}>
                           {answerState.isCorrect ? <Check size={14} /> : <X size={14} />}
                           <span>{answerState.isCorrect ? "Correct Choice" : "Incorrect Selection"}</span>
                         </div>
 
-                        {/* Move notification to Attempted Section */}
                         {isJustAttempted && (
                           <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                             <CheckCircle2 size={12} />
-                            <span>Saved to <strong>Attempted / Revise Your Progress</strong></span>
+                            <span>Saved to <strong>My Results</strong></span>
                           </span>
                         )}
                       </div>
@@ -380,7 +353,6 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
             })}
           </div>
 
-          {/* Bottom Pagination Bar */}
           {totalPages > 1 && (
             <div style={{
               display: 'flex',
@@ -389,7 +361,8 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
               gap: '12px',
               marginTop: '1.5rem',
               paddingTop: '1rem',
-              borderTop: '1px solid var(--border-subtle)'
+              borderTop: '1px solid var(--border-subtle)',
+              flexWrap: 'wrap'
             }}>
               <button
                 disabled={currentPage === 1}
@@ -397,7 +370,7 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
                 className="btn btn-secondary btn-sm"
               >
                 <ChevronLeft size={14} />
-                <span>Previous 10 Questions</span>
+                <span>Previous 10</span>
               </button>
 
               <span className="mono" style={{ fontSize: '0.8rem', color: 'var(--text-main)' }}>
@@ -409,7 +382,7 @@ export default function PYQSearch({ user, onAttemptRecorded }) {
                 onClick={() => handlePageChange(Math.min(totalPages, currentPage + 1))}
                 className="btn btn-secondary btn-sm"
               >
-                <span>Next 10 Questions</span>
+                <span>Next 10</span>
                 <ChevronRight size={14} />
               </button>
             </div>

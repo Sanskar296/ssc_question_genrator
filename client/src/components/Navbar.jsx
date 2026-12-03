@@ -43,12 +43,12 @@ export default function Navbar({
 
           <div className="brand">
             <div className="brand-icon">
-              <GraduationCap size={22} />
+              <GraduationCap size={20} />
             </div>
             <div>
               <div className="brand-title">
                 <span>CBT NOVA</span>
-                <span className="badge badge-active" style={{ fontSize: '0.62rem', padding: '2px 6px' }}>
+                <span className="badge badge-active hide-xs" style={{ fontSize: '0.62rem', padding: '2px 6px' }}>
                   SSC CHSL
                 </span>
               </div>
@@ -58,7 +58,7 @@ export default function Navbar({
         </div>
 
         {/* Right: Notifications, Theme Switcher & Student Account Avatar */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           {/* Theme Mode Toggle (White Exam Portal / Dark Mode) */}
           <button
             onClick={onToggleTheme}
@@ -72,7 +72,7 @@ export default function Navbar({
 
           {/* Notification bell */}
           <div
-            className="sidebar-collapse-btn"
+            className="sidebar-collapse-btn hide-xs"
             style={{ width: '36px', height: '36px', borderRadius: 'var(--radius-md)', position: 'relative' }}
             title="System Updates: English & Daily Challenges active"
           >
@@ -91,7 +91,7 @@ export default function Navbar({
           </div>
 
           {user ? (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <button
                 onClick={onOpenProfile}
                 className="btn btn-secondary btn-sm"
@@ -107,8 +107,8 @@ export default function Navbar({
                 {/* Circular student avatar */}
                 <div
                   style={{
-                    width: '30px',
-                    height: '30px',
+                    width: '28px',
+                    height: '28px',
                     borderRadius: '50%',
                     background: '#1e3a8a',
                     color: '#ffffff',
@@ -121,7 +121,7 @@ export default function Navbar({
                 >
                   {getInitials(user.full_name || user.username)}
                 </div>
-                <div style={{ textAlign: 'left', marginRight: '4px' }}>
+                <div className="hide-xs" style={{ textAlign: 'left', marginRight: '4px' }}>
                   <div style={{ fontSize: '0.78rem', fontWeight: 700, lineHeight: 1.1 }}>
                     {user.username}
                   </div>
@@ -143,7 +143,7 @@ export default function Navbar({
           ) : (
             <button onClick={onOpenAuth} className="btn btn-primary btn-sm">
               <LogIn size={15} />
-              <span>Sign In / Register</span>
+              <span>Sign In</span>
             </button>
           )}
         </div>

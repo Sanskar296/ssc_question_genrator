@@ -61,9 +61,10 @@ class MongoDBManager:
             )
 
         self._client: Optional[pymongo.MongoClient] = None
+        self._indexes_ensured: bool = False
 
     def get_client(self) -> pymongo.MongoClient:
-        """Returns verified MongoClient instance with connection pooling."""
+        """Returns verified MongoClient instance with serverless-safe connection pooling."""
         if self._client is None:
             try:
                 # Mask credentials for logging
@@ -73,10 +74,10 @@ class MongoDBManager:
                 self._client = pymongo.MongoClient(
                     self.uri,
                     serverSelectionTimeoutMS=5000,
-                    connectTimeoutMS=10000,
-                    socketTimeoutMS=30000,
-                    maxPoolSize=50,
-                    minPoolSize=10,
+                    connectTimeoutMS=8000,
+                    socketTimeoutMS=25000,
+                    maxPoolSize=25,
+                    minPoolSize=0,
                     retryWrites=True,
                     appname="ai_interview_chsl"
                 )
@@ -85,7 +86,15 @@ class MongoDBManager:
                 self._client.admin.command("ping")
                 print("[+] Successfully connected to MongoDB Atlas cluster!")
 
-            except (ConnectionFailure, ServerSelectionTimeoutError) as err:
+                if not self._indexes_ensured:
+                    self._indexes_ensured = True
+                    try:
+                        ensure_indexes_for_user_management(self._client["user_management"])
+                    except Exception as idx_err:
+                        print(f"[!] Non-fatal index verification warning: {idx_err}")
+
+            except (ConnectionFailure, ServerSelectionTimeoutError, pymongo.errors.ConfigurationError) as err:
+                self._client = None
                 raise ConnectionError(
                     f"Failed to connect to MongoDB cluster: {err}\n"
                     "Check network access, IP whitelist in Atlas, and credentials."
@@ -146,9 +155,16 @@ def ensure_indexes_for_user_management(user_db: pymongo.database.Database):
     profiles = user_db["user_profiles"]
     profiles.create_indexes([
         IndexModel([("user_id", ASCENDING)], unique=True, name="idx_user_id_unique"),
-        IndexModel([("email", ASCENDING)], unique=True, name="idx_email_unique"),
+        IndexModel([("email", ASCENDING)], unique=True, sparse=True, name="idx_email_unique"),
         IndexModel([("target_exam", ASCENDING)], name="idx_target_exam"),
         IndexModel([("status", ASCENDING)], name="idx_status")
+    ])
+
+    # 1b. User Attempted Questions (Revise Your Progress)
+    attempted = user_db["user_attempted_questions"]
+    attempted.create_indexes([
+        IndexModel([("user_id", ASCENDING), ("question_id", ASCENDING)], unique=True, name="idx_user_question_unique"),
+        IndexModel([("user_id", ASCENDING), ("attempted_at", DESCENDING)], name="idx_user_attempted_at")
     ])
 
     # 2. User Analytics

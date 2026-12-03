@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../api';
-import { RefreshCw, CheckCircle2, XCircle, RotateCcw, Calendar, Repeat, ArrowRight, Trash2, Award } from 'lucide-react';
+import { RefreshCw, CheckCircle2, XCircle, RotateCcw, Calendar, Repeat, Trash2, Award } from 'lucide-react';
 
-export default function ReviseProgress({ user, onAttemptRecorded }) {
+function normalizeOptText(val) {
+  return String(val || '')
+    .split('\n')[0]
+    .trim()
+    .replace(/^(?:\(?\s*[1-4a-dA-D]\s*[.)]|\b[1-4a-dA-D]\.\s*)\s*/, '')
+    .trim()
+    .toLowerCase();
+}
+
+export default function ReviseProgress({ onAttemptRecorded }) {
   const [attemptedList, setAttemptedList] = useState([]);
   const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'incorrect' | 'correct'
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
   const [selectedAnswers, setSelectedAnswers] = useState({});
   const [submittingId, setSubmittingId] = useState(null);
 
@@ -15,18 +25,21 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
 
   const loadAttempted = async () => {
     setLoading(true);
+    setError('');
     try {
       const data = await api.getAttemptedQuestions(filterStatus);
-      setAttemptedList(data.attempted_questions || []);
+      const list = data.questions || data.attempted_questions || [];
+      setAttemptedList(list);
     } catch (err) {
       console.error('Failed to load attempted questions:', err);
+      setError(err.message || 'Failed to load attempted questions.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleSelectOption = (qId, optKey) => {
-    setSelectedAnswers(prev => ({ ...prev, [qId]: optKey }));
+  const handleSelectOption = (qId, optValue) => {
+    setSelectedAnswers(prev => ({ ...prev, [qId]: optValue }));
   };
 
   const handleReattempt = async (item) => {
@@ -34,20 +47,26 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
     const selectedOpt = selectedAnswers[qId];
     if (!selectedOpt) return;
 
+    const cleanSel = normalizeOptText(selectedOpt);
+    const cleanCor = normalizeOptText(item.correct_option);
+    const computedCorrect = cleanCor ? cleanSel === cleanCor : undefined;
+
     setSubmittingId(qId);
     try {
       const res = await api.recordAttempt({
         question_id: qId,
-        question_text: item.question_text,
-        chosen_option: selectedOpt,
+        question_type: item.question_type || 'pyq',
+        subject: item.subject || 'General Awareness',
         topic: item.topic || 'General Awareness',
-        source_type: 'pyq',
+        user_selected_option: selectedOpt,
+        correct_option: item.correct_option,
+        is_correct: computedCorrect,
+        question_text: item.question_text,
+        options: Array.isArray(item.options) ? item.options : Object.values(item.options || {}),
         exam_date: item.exam_date,
-        repetition_count: item.repetition_count || 1,
-        options: item.options
+        repetition_count: item.repetition_count || 1
       });
 
-      // Update local item with new attempt result
       setAttemptedList(prev =>
         prev.map(q => {
           if (q.question_id === qId) {
@@ -55,8 +74,8 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
               ...q,
               attempt_count: (q.attempt_count || 1) + 1,
               is_correct: res.is_correct,
-              last_chosen_option: selectedOpt,
-              correct_option: res.correct_option,
+              user_selected_option: selectedOpt,
+              correct_option: res.correct_option || q.correct_option,
               has_reevaluated: true
             };
           }
@@ -69,6 +88,7 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
       }
     } catch (err) {
       console.error('Failed to submit reattempt:', err);
+      setError(err.message || 'Could not submit reattempt.');
     } finally {
       setSubmittingId(null);
     }
@@ -90,13 +110,13 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* Header & Stats Banner */}
-      <div className="card" style={{ padding: '1.25rem 1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+      <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
         <div>
           <h2 style={{ fontSize: '1.15rem', fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <RotateCcw size={18} /> Revise Your Progress
+            <RotateCcw size={18} style={{ color: 'var(--primary-blue)' }} /> My Results &amp; Revision Bank
           </h2>
           <p style={{ margin: '4px 0 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-            All your attempted questions are organized here. Re-attempt weak areas and reinforce your accuracy.
+            All your attempted PYQs and Lucent questions are saved here. Re-attempt weak areas to boost accuracy.
           </p>
         </div>
 
@@ -105,13 +125,13 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
           <div className="badge badge-outline" style={{ padding: '6px 10px', fontSize: '0.72rem' }}>
             Total: <strong style={{ marginLeft: 4 }}>{attemptedList.length}</strong>
           </div>
-          <div className="badge badge-outline" style={{ padding: '6px 10px', fontSize: '0.72rem' }}>
+          <div className="badge badge-success" style={{ padding: '6px 10px', fontSize: '0.72rem' }}>
             Correct: <strong style={{ marginLeft: 4 }}>{correctCount}</strong>
           </div>
-          <div className="badge badge-outline" style={{ padding: '6px 10px', fontSize: '0.72rem' }}>
+          <div className="badge badge-warning" style={{ padding: '6px 10px', fontSize: '0.72rem' }}>
             Incorrect: <strong style={{ marginLeft: 4 }}>{incorrectCount}</strong>
           </div>
-          <div className="badge badge-outline" style={{ padding: '6px 10px', fontSize: '0.72rem', fontWeight: 700 }}>
+          <div className="badge badge-active" style={{ padding: '6px 10px', fontSize: '0.72rem', fontWeight: 700 }}>
             <Award size={12} style={{ marginRight: 4 }} /> {accuracyPct}% Accuracy
           </div>
         </div>
@@ -123,21 +143,18 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
           <button
             onClick={() => setFilterStatus('all')}
             className={`tab-btn ${filterStatus === 'all' ? 'active' : ''}`}
-            style={{ fontSize: '0.78rem', padding: '6px 14px' }}
           >
             All Attempted
           </button>
           <button
             onClick={() => setFilterStatus('incorrect')}
             className={`tab-btn ${filterStatus === 'incorrect' ? 'active' : ''}`}
-            style={{ fontSize: '0.78rem', padding: '6px 14px', color: filterStatus === 'incorrect' ? 'var(--text-main)' : 'var(--text-muted)' }}
           >
             Needs Revision (Incorrect)
           </button>
           <button
             onClick={() => setFilterStatus('correct')}
             className={`tab-btn ${filterStatus === 'correct' ? 'active' : ''}`}
-            style={{ fontSize: '0.78rem', padding: '6px 14px' }}
           >
             Mastered (Correct)
           </button>
@@ -145,17 +162,19 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
 
         <button
           onClick={loadAttempted}
-          className="btn btn-outline"
-          style={{ fontSize: '0.74rem', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
+          className="btn btn-outline btn-sm"
         >
-          <RefreshCw size={12} className={loading ? 'spin' : ''} /> Refresh
+          <RefreshCw size={13} className={loading ? 'spin' : ''} />
+          <span>Refresh</span>
         </button>
       </div>
+
+      {error && <div className="error-banner">{error}</div>}
 
       {/* Questions List */}
       {loading ? (
         <div className="card" style={{ padding: '3rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-          <RefreshCw size={24} className="spin" style={{ margin: '0 auto 12px auto' }} />
+          <div className="spinner" style={{ marginBottom: '12px' }}></div>
           <div>Loading your attempted questions...</div>
         </div>
       ) : attemptedList.length === 0 ? (
@@ -163,46 +182,53 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
           <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', margin: '0 0 12px 0' }}>
             {filterStatus === 'incorrect'
               ? 'No incorrect questions to revise! Great job!'
-              : 'No attempted questions found in this view.'}
+              : 'No attempted questions found in this view yet.'}
           </p>
-          <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
-            Go to the <strong>All PYQs</strong> tab, answer some questions, and they will automatically show up here for re-testing.
+          <p style={{ fontSize: '0.78rem', color: 'var(--text-dim)' }}>
+            Practice in <strong>General Awareness</strong> or <strong>English Language</strong> PYQs, and answered questions will appear here automatically.
           </p>
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {attemptedList.map((item, idx) => {
             const qId = item.question_id;
-            const currentSelected = selectedAnswers[qId] || item.last_chosen_option;
+            const currentSelected = selectedAnswers[qId] ?? item.user_selected_option ?? item.last_chosen_option;
             const isSubmitting = submittingId === qId;
+
+            // Support both List<string> and Dict options safely
+            const optionEntries = Array.isArray(item.options)
+              ? item.options.map((text, oIdx) => [String.fromCharCode(65 + oIdx), text])
+              : Object.entries(item.options || {});
 
             return (
               <div
                 key={qId || idx}
                 className="card"
                 style={{
-                  padding: '1.25rem 1.5rem',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: '0.85rem',
-                  borderLeft: item.is_correct ? '3px solid var(--text-main)' : '3px solid var(--border-subtle)'
+                  borderLeft: item.is_correct ? '4px solid var(--accent-green)' : '4px solid var(--accent-amber)'
                 }}
               >
-                {/* Header row: Topic, Exam Date, Repeated badge, Status */}
+                {/* Header row */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <span className="badge badge-outline" style={{ fontSize: '0.7rem', fontWeight: 600 }}>
-                      {item.topic || 'General Awareness'}
+                    <span className="badge badge-active" style={{ fontSize: '0.7rem' }}>
+                      {item.subject || 'General Awareness'}
+                    </span>
+                    <span className="badge badge-outline" style={{ fontSize: '0.7rem' }}>
+                      {item.topic || 'General'}
                     </span>
 
                     {item.exam_date && (
-                      <span className="badge badge-outline" style={{ fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span className="badge badge-outline" style={{ fontSize: '0.68rem' }}>
                         <Calendar size={10} /> {item.exam_date}
                       </span>
                     )}
 
                     {item.repetition_count > 1 && (
-                      <span className="badge badge-outline" style={{ fontSize: '0.68rem', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span className="badge badge-outline" style={{ fontSize: '0.68rem' }}>
                         <Repeat size={10} /> Repeated {item.repetition_count}x
                       </span>
                     )}
@@ -214,19 +240,20 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     {item.is_correct ? (
-                      <span style={{ fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-main)', fontWeight: 600 }}>
-                        <CheckCircle2 size={13} /> Previously Correct
+                      <span className="badge badge-success">
+                        <CheckCircle2 size={12} /> Correct
                       </span>
                     ) : (
-                      <span style={{ fontSize: '0.72rem', display: 'flex', alignItems: 'center', gap: '4px', color: 'var(--text-muted)', fontWeight: 600 }}>
-                        <XCircle size={13} /> Needs Practice
+                      <span className="badge badge-warning">
+                        <XCircle size={12} /> Needs Practice
                       </span>
                     )}
 
                     <button
                       onClick={() => handleClear(qId)}
                       title="Remove from revision list"
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: '2px' }}
+                      className="btn btn-outline btn-sm"
+                      style={{ padding: '4px 8px' }}
                     >
                       <Trash2 size={13} />
                     </button>
@@ -234,100 +261,66 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
                 </div>
 
                 {/* Question sentence */}
-                <div style={{ fontSize: '0.92rem', fontWeight: 600, lineHeight: 1.45, color: 'var(--text-main)' }}>
-                  {item.question_text}
+                <div style={{ fontSize: '0.95rem', fontWeight: 600, lineHeight: 1.5, color: 'var(--text-main)' }}>
+                  {item.question_text || `Question ID: ${qId}`}
                 </div>
 
-                {/* 4 Options Grid */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '8px' }}>
-                  {item.options &&
-                    Object.entries(item.options).map(([optKey, optText]) => {
-                      const isSelected = currentSelected === optKey;
-                      const isCorrect = item.has_reevaluated && item.correct_option === optKey;
-                      const isWrong = item.has_reevaluated && isSelected && !item.is_correct;
+                {/* Options Grid */}
+                {optionEntries.length > 0 && (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: '8px' }}>
+                    {optionEntries.map(([optLetter, optText]) => {
+                      const isSelected = currentSelected === optText || currentSelected === optLetter;
+                      const cleanOpt = normalizeOptText(optText);
+                      const cleanCorrect = normalizeOptText(item.correct_option);
+                      const isCorrectOpt = item.has_reevaluated && cleanCorrect && cleanOpt === cleanCorrect;
+                      const isWrongOpt = item.has_reevaluated && isSelected && !item.is_correct;
 
-                      let borderColor = 'var(--border-subtle)';
-                      let bg = 'var(--bg-main)';
-
-                      if (isSelected) {
-                        borderColor = 'var(--text-main)';
-                        bg = 'var(--bg-card)';
-                      }
-                      if (isCorrect) {
-                        borderColor = 'var(--text-main)';
-                      }
+                      let btnClass = 'option-button';
+                      if (isCorrectOpt) btnClass += ' correct';
+                      else if (isWrongOpt) btnClass += ' incorrect';
+                      else if (isSelected) btnClass += ' selected';
 
                       return (
-                        <div
-                          key={optKey}
-                          onClick={() => handleSelectOption(qId, optKey)}
-                          style={{
-                            padding: '10px 14px',
-                            borderRadius: '6px',
-                            border: `1px solid ${borderColor}`,
-                            background: bg,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'flex-start',
-                            gap: '10px',
-                            fontSize: '0.82rem',
-                            transition: 'all 0.15s ease'
-                          }}
+                        <button
+                          key={optLetter}
+                          type="button"
+                          onClick={() => handleSelectOption(qId, optText)}
+                          className={btnClass}
                         >
-                          <span
-                            style={{
-                              fontWeight: 700,
-                              minWidth: '22px',
-                              height: '22px',
-                              borderRadius: '4px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              background: isSelected ? 'var(--text-main)' : 'var(--bg-card)',
-                              color: isSelected ? 'var(--bg-main)' : 'var(--text-main)',
-                              border: '1px solid var(--border-subtle)',
-                              fontSize: '0.72rem'
-                            }}
-                          >
-                            {optKey}
-                          </span>
-                          <span style={{ flex: 1, lineHeight: 1.35, color: 'var(--text-main)' }}>
-                            {optText}
-                          </span>
-                          {isCorrect && (
-                            <CheckCircle2 size={14} style={{ color: 'var(--text-main)', marginTop: 3 }} />
-                          )}
-                          {isWrong && (
-                            <XCircle size={14} style={{ color: 'var(--text-muted)', marginTop: 3 }} />
-                          )}
-                        </div>
+                          <span className="option-letter">{optLetter}</span>
+                          <span style={{ flex: 1 }}>{optText}</span>
+                        </button>
                       );
                     })}
-                </div>
+                  </div>
+                )}
 
                 {/* Reattempt Action Bar */}
-                <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '10px', marginTop: '4px' }}>
-                  {item.has_reevaluated && (
-                    <span style={{ fontSize: '0.75rem', color: item.is_correct ? 'var(--text-main)' : 'var(--text-muted)', fontWeight: 600 }}>
-                      {item.is_correct ? '✓ Reattempt Correct!' : '✗ Still Incorrect, review options again.'}
-                    </span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginTop: '4px' }}>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    {item.has_reevaluated ? (
+                      <span style={{ color: item.is_correct ? 'var(--accent-green)' : 'var(--accent-red)', fontWeight: 700 }}>
+                        {item.is_correct
+                          ? '✓ Reattempt Correct!'
+                          : `✗ Still Incorrect. Official Answer: ${item.correct_option}`}
+                      </span>
+                    ) : (
+                      item.correct_option && item.correct_option !== 'N/A' && (
+                        <span>Saved Answer Key: <strong>{item.correct_option}</strong></span>
+                      )
+                    )}
+                  </div>
+
+                  {optionEntries.length > 0 && (
+                    <button
+                      onClick={() => handleReattempt(item)}
+                      disabled={isSubmitting || !selectedAnswers[qId]}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <RotateCcw size={12} className={isSubmitting ? 'spin' : ''} />
+                      <span>{isSubmitting ? 'Checking...' : 'Submit Reattempt'}</span>
+                    </button>
                   )}
-                  <button
-                    onClick={() => handleReattempt(item)}
-                    disabled={isSubmitting || !selectedAnswers[qId]}
-                    className="btn btn-primary"
-                    style={{
-                      fontSize: '0.76rem',
-                      padding: '7px 16px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      opacity: (!selectedAnswers[qId] || isSubmitting) ? 0.6 : 1
-                    }}
-                  >
-                    <RotateCcw size={12} className={isSubmitting ? 'spin' : ''} />
-                    {isSubmitting ? 'Checking...' : 'Submit Reattempt'}
-                  </button>
                 </div>
               </div>
             );
@@ -337,4 +330,3 @@ export default function ReviseProgress({ user, onAttemptRecorded }) {
     </div>
   );
 }
-

@@ -14,6 +14,7 @@ Author: Antigravity Study Assistant
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import random
@@ -32,9 +33,11 @@ import bcrypt
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Header, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 import jwt
 from pydantic import BaseModel, Field
 import pymongo
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 # Load environment from project root or current dir
 BASE_DIR = Path(__file__).resolve().parent
@@ -116,6 +119,20 @@ app.add_middleware(
 
 # Database singletons
 mongo_mgr = MongoDBManager()
+
+@app.exception_handler(ConnectionError)
+async def db_connection_error_handler(request: Request, exc: ConnectionError):
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "Database connection is temporarily unavailable. Please retry in a moment."}
+    )
+
+@app.exception_handler(PyMongoError)
+async def pymongo_error_handler(request: Request, exc: PyMongoError):
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": "A database operation failed. Please try again."}
+    )
 
 
 # File path resolution helper supporting local server root, client/dist/assets/, and workspace root
@@ -263,8 +280,16 @@ def normalize_question_text(text: str) -> str:
     """Normalizes question string to detect duplicates and count occurrences."""
     return re.sub(r'\s+', ' ', re.sub(r'[^\w\s]', '', text.lower())).strip()
 
-def load_pyq_topic_cache():
-    global PYQ_TOPIC_CACHE
+# Cache clean English PYQs directly from JSON for instant topic-wise delivery & daily test
+ENGLISH_TOPIC_CACHE: Dict[str, List[Dict[str, Any]]] = {}
+
+def load_all_pyq_caches():
+    """
+    Single-pass loader over all_extracted_questions.json:
+    Populates both PYQ_TOPIC_CACHE (General Awareness) and ENGLISH_TOPIC_CACHE (English)
+    with globally unique question IDs and deduplication/repetition counts.
+    """
+    global PYQ_TOPIC_CACHE, ENGLISH_TOPIC_CACHE
     json_path = find_dataset_file("extracted_json/all_extracted_questions.json")
     if not json_path.exists():
         print(f"[!] PYQ file not found: {json_path}")
@@ -274,8 +299,10 @@ def load_pyq_topic_cache():
         with open(json_path, "r", encoding="utf-8") as f:
             data = json.load(f)
 
-        raw_clean_items = []
-        text_counts = {}
+        raw_ga_items = []
+        ga_text_counts: Dict[str, int] = {}
+        eng_topic_map: Dict[str, List[Dict[str, Any]]] = {}
+        global_eng_idx = 0
 
         for p in data.get("papers", []):
             pdf = p.get("source_pdf", "")
@@ -283,54 +310,86 @@ def load_pyq_topic_cache():
             exam_date = extract_formatted_exam_date(pdf)
 
             for q in p.get("questions", []):
-                if q.get("subject") != "General Awareness":
-                    continue
+                subj = q.get("subject")
                 q_text = str(q.get("question", "")).strip()
-
-                # Filter out raw OCR placeholders and English section misclassifications
-                if len(q_text) < 15 or q_text.lower().startswith("question "):
-                    continue
-                if any(pfx in q_text.lower() for pfx in ENGLISH_LEAK_PATTERNS):
-                    continue
-
                 opts = q.get("options", [])
-                if len(opts) != 4:
-                    continue
 
-                clean_opts = [clean_pyq_option_text(o) for o in opts]
-                if any(not o or o.lower().startswith("option ") or o.isdigit() or len(o) < 2 for o in clean_opts):
-                    continue
+                if subj == "General Awareness":
+                    if len(q_text) < 15 or q_text.lower().startswith("question "):
+                        continue
+                    if any(pfx in q_text.lower() for pfx in ENGLISH_LEAK_PATTERNS):
+                        continue
+                    if len(opts) != 4:
+                        continue
 
-                raw_ans = q.get("correct_answer", "")
-                resolved_ans = parse_pyq_correct_answer(raw_ans, clean_opts)
-                topic = q.get("topic", "General Awareness")
+                    clean_opts = [clean_pyq_option_text(o) for o in opts]
+                    if any(not o or o.lower().startswith("option ") or o.isdigit() or len(o) < 2 for o in clean_opts):
+                        continue
 
-                norm_key = normalize_question_text(q_text)
-                text_counts[norm_key] = text_counts.get(norm_key, 0) + 1
+                    raw_ans = q.get("correct_answer", "")
+                    resolved_ans = parse_pyq_correct_answer(raw_ans, clean_opts)
+                    topic = (q.get("topic") or "General Awareness").strip()
 
-                raw_clean_items.append({
-                    "q_text": q_text,
-                    "clean_opts": clean_opts,
-                    "resolved_ans": resolved_ans,
-                    "topic": topic,
-                    "subtopic": q.get("subtopic", ""),
-                    "exam_date": exam_date,
-                    "title": title,
-                    "is_english": is_english_question(q_text),
-                    "norm_key": norm_key,
-                    "question_number": q.get("question_number", 1)
-                })
+                    norm_key = normalize_question_text(q_text)
+                    ga_text_counts[norm_key] = ga_text_counts.get(norm_key, 0) + 1
 
-        # Group and index items by topic
-        topic_map: Dict[str, List[Dict[str, Any]]] = {}
-        for item in raw_clean_items:
+                    raw_ga_items.append({
+                        "q_text": q_text,
+                        "clean_opts": clean_opts,
+                        "resolved_ans": resolved_ans,
+                        "topic": topic,
+                        "subtopic": q.get("subtopic", ""),
+                        "exam_date": exam_date,
+                        "title": title,
+                        "is_english": is_english_question(q_text),
+                        "norm_key": norm_key,
+                        "question_number": q.get("question_number", 1)
+                    })
+
+                elif subj == "English":
+                    if len(q_text) < 10 or q_text.lower().startswith("question "):
+                        continue
+                    if len(opts) != 4:
+                        continue
+
+                    clean_opts = [clean_pyq_option_text(o) for o in opts]
+                    if any(not o for o in clean_opts):
+                        continue
+
+                    resolved_ans = parse_pyq_correct_answer(q.get("correct_answer", ""), clean_opts)
+                    if not resolved_ans:
+                        continue
+
+                    global_eng_idx += 1
+                    topic = (q.get("topic") or "General English").strip()
+                    if topic not in eng_topic_map:
+                        eng_topic_map[topic] = []
+
+                    qid = f"eng_{global_eng_idx}_{q.get('question_number', 1)}"
+                    eng_topic_map[topic].append({
+                        "id": qid,
+                        "question": q_text,
+                        "options": clean_opts,
+                        "correct_answer": resolved_ans,
+                        "subject": "English",
+                        "topic": topic,
+                        "subtopic": q.get("subtopic") or topic,
+                        "exam_date": exam_date,
+                        "exam_title": title,
+                        "source": "Verified SSC CHSL PYQ Dataset",
+                        "explanation": f"From verified SSC CHSL English examination held on {exam_date}. Official key: {resolved_ans}"
+                    })
+
+        # Group and index GA items by topic with globally unique IDs
+        ga_topic_map: Dict[str, List[Dict[str, Any]]] = {}
+        for global_ga_idx, item in enumerate(raw_ga_items, start=1):
             topic = item["topic"]
-            if topic not in topic_map:
-                topic_map[topic] = []
+            if topic not in ga_topic_map:
+                ga_topic_map[topic] = []
 
-            occurrences = text_counts.get(item["norm_key"], 1)
-            qid = f"pyq_{len(topic_map[topic]) + 1}_{item['question_number']}"
-            topic_map[topic].append({
+            occurrences = ga_text_counts.get(item["norm_key"], 1)
+            qid = f"ga_{global_ga_idx}_{item['question_number']}"
+            ga_topic_map[topic].append({
                 "id": qid,
                 "question": item["q_text"],
                 "options": item["clean_opts"],
@@ -346,88 +405,23 @@ def load_pyq_topic_cache():
                 "similarity_score": 1.0
             })
 
-        # Sort each topic so English questions come FIRST, and repeated questions appear prioritized
-        for topic in topic_map:
-            topic_map[topic].sort(
+        for topic in ga_topic_map:
+            ga_topic_map[topic].sort(
                 key=lambda x: (
-                    0 if x["is_english"] else 1,       # Priority 1: English questions first
-                    -x["repetition_count"]              # Priority 2: Repeated questions with higher count first
+                    0 if x["is_english"] else 1,
+                    -x["repetition_count"]
                 )
             )
 
-        PYQ_TOPIC_CACHE = topic_map
-        total_indexed = sum(len(v) for v in PYQ_TOPIC_CACHE.values())
-        print(f"[+] Loaded {total_indexed} clean, authentic General Awareness PYQs across {len(PYQ_TOPIC_CACHE)} topics (English prioritized & repetition count indexed).")
-    except Exception as e:
-        print(f"[!] Error loading PYQ cache: {e}")
-
-load_pyq_topic_cache()
-
-# Cache clean English PYQs directly from JSON for instant topic-wise delivery & daily test
-ENGLISH_TOPIC_CACHE: Dict[str, List[Dict[str, Any]]] = {}
-
-def load_english_topic_cache():
-    global ENGLISH_TOPIC_CACHE
-    json_path = find_dataset_file("extracted_json/all_extracted_questions.json")
-    if not json_path.exists():
-        print(f"[!] English PYQ file not found: {json_path}")
-        return
-
-    try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-
-        topic_map: Dict[str, List[Dict[str, Any]]] = {}
-        for p in data.get("papers", []):
-            pdf = p.get("source_pdf", "")
-            title = p.get("exam_title", "SSC CHSL")
-            exam_date = extract_formatted_exam_date(pdf)
-
-            for q in p.get("questions", []):
-                if q.get("subject") != "English":
-                    continue
-                q_text = str(q.get("question", "")).strip()
-                if len(q_text) < 10 or q_text.lower().startswith("question "):
-                    continue
-
-                opts = q.get("options", [])
-                if len(opts) != 4:
-                    continue
-
-                clean_opts = [clean_pyq_option_text(o) for o in opts]
-                if any(not o for o in clean_opts):
-                    continue
-
-                resolved_ans = parse_pyq_correct_answer(q.get("correct_answer", ""), clean_opts)
-                if not resolved_ans:
-                    continue
-
-                topic = (q.get("topic") or "General English").strip()
-                if topic not in topic_map:
-                    topic_map[topic] = []
-
-                qid = f"eng_{len(topic_map[topic]) + 1}_{q.get('question_number', 1)}"
-                topic_map[topic].append({
-                    "id": qid,
-                    "question": q_text,
-                    "options": clean_opts,
-                    "correct_answer": resolved_ans,
-                    "subject": "English",
-                    "topic": topic,
-                    "subtopic": q.get("subtopic") or topic,
-                    "exam_date": exam_date,
-                    "exam_title": title,
-                    "source": "Verified SSC CHSL PYQ Dataset",
-                    "explanation": f"From verified SSC CHSL English examination held on {exam_date}. Official key: {resolved_ans}"
-                })
-
-        ENGLISH_TOPIC_CACHE = topic_map
+        PYQ_TOPIC_CACHE = ga_topic_map
+        ENGLISH_TOPIC_CACHE = eng_topic_map
+        total_ga = sum(len(v) for v in PYQ_TOPIC_CACHE.values())
         total_eng = sum(len(v) for v in ENGLISH_TOPIC_CACHE.values())
-        print(f"[+] Loaded {total_eng} clean, authentic English PYQs across {len(ENGLISH_TOPIC_CACHE)} topics.")
+        print(f"[+] Single-pass loaded {total_ga} clean GA PYQs ({len(PYQ_TOPIC_CACHE)} topics) & {total_eng} clean English PYQs ({len(ENGLISH_TOPIC_CACHE)} topics).")
     except Exception as e:
-        print(f"[!] Error loading English cache: {e}")
+        print(f"[!] Error loading PYQ caches: {e}")
 
-load_english_topic_cache()
+load_all_pyq_caches()
 
 
 # =====================================================================
@@ -462,10 +456,11 @@ class AttemptLogRequest(BaseModel):
     question_id: str
     question_type: str = "pyq" # "pyq" or "lucent_generated"
     subject: str = "General Awareness"
-    topic: str
-    user_selected_option: str
-    correct_option: str
-    is_correct: bool
+    topic: str = "General Awareness"
+    user_selected_option: Optional[str] = None
+    chosen_option: Optional[str] = None
+    correct_option: Optional[str] = None
+    is_correct: Optional[bool] = None
     time_spent_seconds: float = 0.0
     question_text: Optional[str] = None
     options: Optional[List[str]] = None
@@ -1058,11 +1053,197 @@ def extract_key_facts_from_page(text: str, headings: List[str]) -> List[Dict[str
     return facts
 
 
+def _build_lucent_distractors(
+    page_num: int,
+    primary_topic: str,
+    correct_detail: str,
+    other_facts: List[Dict[str, Any]],
+    rng: random.Random
+) -> List[str]:
+    """Builds 3 plausible distractors from other facts/pages in the same topic, avoiding prefix leaks."""
+    clean_correct = correct_detail[:90].strip()
+    distractors: List[str] = []
+
+    # 1. Try using other factual details from the same page (distinct from correct_detail)
+    for f in other_facts:
+        cand = clean_pyq_option_text(f.get("detail", ""))[:90].strip()
+        if cand and len(cand) >= 8 and cand.lower() != clean_correct.lower() and cand not in distractors:
+            distractors.append(cand)
+        if len(distractors) >= 3:
+            break
+
+    # 2. Sample facts from other Lucent pages sharing the same topic
+    if len(distractors) < 3 and LUCENT_PAGES_CACHE:
+        same_topic_pages = [
+            p for p, pdata in LUCENT_PAGES_CACHE.items()
+            if p != page_num and primary_topic in (pdata.get("corresponding_topics") or []) and len(pdata.get("text", "")) > 200
+        ]
+        if not same_topic_pages:
+            same_topic_pages = [p for p in LUCENT_PAGES_CACHE.keys() if p != page_num]
+        rng.shuffle(same_topic_pages)
+        for p in same_topic_pages[:6]:
+            p_facts = extract_key_facts_from_page(LUCENT_PAGES_CACHE[p].get("text", ""), [])
+            for f in p_facts:
+                cand = clean_pyq_option_text(f.get("detail", ""))[:90].strip()
+                if cand and len(cand) >= 10 and cand.lower() != clean_correct.lower() and cand not in distractors:
+                    distractors.append(cand)
+                    break
+            if len(distractors) >= 3:
+                break
+
+    # 3. Topic-aware fallback distractors
+    fallback_pool = [
+        "Associated with Later Vedic period traditions",
+        "First introduced during the Mauryan administration",
+        "Pertains strictly to Constitutional Amendment provisions",
+        "Classified under Peninsular plateau physiography",
+        "Attributed to Gupta era literary developments"
+    ]
+    rng.shuffle(fallback_pool)
+    for fb in fallback_pool:
+        if len(distractors) >= 3:
+            break
+        if fb.lower() != clean_correct.lower() and fb not in distractors:
+            distractors.append(fb)
+
+    return distractors[:3]
+
+
+def build_lucent_mcqs_for_page(
+    page_num: int,
+    page_data: Dict[str, Any],
+    count: int = 3,
+    rng: Optional[random.Random] = None,
+    id_prefix: str = "gen"
+) -> List[Dict[str, Any]]:
+    """Shared builder producing clean, shuffled MCQs from a Lucent GK page without leaking answer letters."""
+    local_rng = rng or random.Random(f"lucent_page_{page_num}")
+    text = page_data.get("text", "")
+    headings = page_data.get("relative_headings", [])
+    topics = page_data.get("corresponding_topics", ["General Awareness"])
+    primary_topic = topics[0] if topics else "General Awareness"
+    primary_heading = headings[0] if headings else "Lucent GK"
+
+    facts = extract_key_facts_from_page(text, headings)
+    generated_questions: List[Dict[str, Any]] = []
+
+    for i, fact in enumerate(facts[:count]):
+        raw_fact = fact["raw"]
+        subj = fact["subject"]
+        det = clean_pyq_option_text(fact["detail"])[:90].strip()
+        if not det:
+            continue
+
+        q_prompt = f"According to Lucent GK (Page {page_num}, {primary_heading}), which of the following correctly identifies '{subj}'?"
+        other_facts = [f for j, f in enumerate(facts) if j != i]
+        distractors = _build_lucent_distractors(page_num, primary_topic, det, other_facts, local_rng)
+
+        options = [det] + distractors
+        local_rng.shuffle(options)
+
+        generated_questions.append({
+            "id": f"{id_prefix}_p{page_num}_q{i+1}",
+            "question_number": i + 1,
+            "page_number": page_num,
+            "source_heading": primary_heading,
+            "topic": primary_topic,
+            "subject": "General Awareness",
+            "source": f"Lucent GK Book Page {page_num}",
+            "question": q_prompt,
+            "options": options,
+            "correct_answer": det,
+            "explanation": f"Source: Lucent GK Book, Page {page_num} ('{primary_heading}'). Reference: \"{raw_fact[:160]}\""
+        })
+
+    if not generated_questions:
+        candidate_lines = [l.strip() for l in text.splitlines() if len(l.strip()) > 30]
+        sample_line = clean_pyq_option_text(candidate_lines[0])[:90] if candidate_lines else "General historical concept"
+        distractors = _build_lucent_distractors(page_num, primary_topic, sample_line, [], local_rng)
+        options = [sample_line] + distractors
+        local_rng.shuffle(options)
+
+        generated_questions.append({
+            "id": f"{id_prefix}_p{page_num}_q1",
+            "question_number": 1,
+            "page_number": page_num,
+            "source_heading": primary_heading,
+            "topic": primary_topic,
+            "subject": "General Awareness",
+            "source": f"Lucent GK Book Page {page_num}",
+            "question": f"With reference to Lucent GK Page {page_num} ('{primary_heading}'), which statement is highlighted?",
+            "options": options,
+            "correct_answer": sample_line,
+            "explanation": f"Source: Lucent GK Page {page_num}. Relevant excerpt: \"{sample_line}\""
+        })
+
+    return generated_questions
+
+
+def _try_groq_lucent_mcqs(page_num: int, page_data: Dict[str, Any], count: int) -> Optional[List[Dict[str, Any]]]:
+    """Optional AI MCQ generation using Groq when GROQ_API_KEY is configured."""
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        return None
+    try:
+        from groq import Groq
+        client = Groq(api_key=api_key, timeout=12.0)
+        headings = page_data.get("relative_headings", [])
+        topics = page_data.get("corresponding_topics", ["General Awareness"])
+        primary_topic = topics[0] if topics else "General Awareness"
+        primary_heading = headings[0] if headings else "Lucent GK"
+        excerpt = page_data.get("text", "")[:3500]
+
+        prompt = (
+            f"Create {count} SSC CHSL Tier-I multiple choice questions strictly based ONLY on the following Lucent GK excerpt (Page {page_num}, {primary_heading}).\n"
+            f"Return valid JSON array of objects with exact keys: question, options (array of exactly 4 strings without A/B/C/D prefixes), correct_answer (must match one option verbatim), explanation.\n"
+            f"Excerpt:\n{excerpt}"
+        )
+        completion = client.chat.completions.create(
+            model=os.getenv("GROQ_MODEL", "llama-3.1-8b-instant"),
+            messages=[
+                {"role": "system", "content": "You are an SSC CHSL exam question setter. Output ONLY a JSON array, no markdown fences."},
+                {"role": "user", "content": prompt}
+            ],
+            temperature=0.3,
+            max_tokens=1400
+        )
+        raw = (completion.choices[0].message.content or "").strip()
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list) or not parsed:
+            return None
+
+        results = []
+        for idx, item in enumerate(parsed[:count]):
+            opts = [clean_pyq_option_text(o) for o in (item.get("options") or [])]
+            ans = clean_pyq_option_text(item.get("correct_answer", ""))
+            if len(opts) != 4 or ans not in opts or not item.get("question"):
+                continue
+            results.append({
+                "id": f"gen_p{page_num}_q{idx+1}",
+                "question_number": idx + 1,
+                "page_number": page_num,
+                "source_heading": primary_heading,
+                "topic": primary_topic,
+                "subject": "General Awareness",
+                "source": f"Lucent GK Book Page {page_num} (AI Synthesized)",
+                "question": item["question"].strip(),
+                "options": opts,
+                "correct_answer": ans,
+                "explanation": item.get("explanation") or f"Source: Lucent GK Page {page_num} ({primary_heading})."
+            })
+        return results if results else None
+    except Exception as e:
+        print(f"[!] Groq MCQ fallback triggered for page {page_num}: {e}")
+        return None
+
+
 @app.post("/api/lucent/generate-questions")
 def generate_questions_from_page(req: LucentGenerateRequest):
     """
     Generates new SSC-style multiple choice questions dynamically from the
-    specified Lucent GK page number.
+    specified Lucent GK page number. Uses Groq LLM if GROQ_API_KEY is configured,
+    with deterministic local fact-extraction fallback.
     """
     page_data = LUCENT_PAGES_CACHE.get(req.page_number)
     if not page_data:
@@ -1082,7 +1263,6 @@ def generate_questions_from_page(req: LucentGenerateRequest):
     headings = page_data.get("relative_headings", [])
     topics = page_data.get("corresponding_topics", ["General Awareness"])
     primary_topic = topics[0] if topics else "General Awareness"
-    primary_heading = headings[0] if headings else "Lucent GK"
 
     if len(text.strip()) < 50:
         raise HTTPException(
@@ -1090,80 +1270,11 @@ def generate_questions_from_page(req: LucentGenerateRequest):
             detail=f"Page {req.page_number} does not contain sufficient text to generate questions."
         )
 
-    facts = extract_key_facts_from_page(text, headings)
-    generated_questions = []
-
-    # Distractor bank for plausible SSC-style choices
-    distractors_pool = {
-        "cities": ["Mohenjodaro", "Harappa", "Lothal", "Kalibangan", "Dholavira", "Banawali", "Rakhigarhi", "Chanhudaro"],
-        "dates": ["2500 BC – 1750 BC", "1500 BC – 1000 BC", "1000 BC – 600 BC", "320 AD – 550 AD", "1857 AD"],
-        "names": ["John Marshall", "Daya Ram Sahni", "R.D. Bannerji", "Mortimer Wheeler", "Alexander Cunningham", "Amalanand Ghosh"],
-        "terms": ["Chalcolithic Period", "Neolithic Period", "Mesolithic Period", "Paleolithic Period", "Iron Age"]
-    }
-
-    # Generate up to requested count
-    for i, fact in enumerate(facts[:req.count]):
-        raw_fact = fact["raw"]
-        subj = fact["subject"]
-        det = fact["detail"]
-
-        # Formulate MCQ
-        q_prompt = f"According to Lucent GK (Page {req.page_number}, {primary_heading}), which of the following statements correctly identifies: '{subj}'?"
-        correct_ans = f"(a) {det[:85]}"
-
-        # Craft 3 plausible distractors
-        alt_options = [
-            f"(b) Associated with later Vedic age traditions",
-            f"(c) First discovered during post-Mauryan excavations",
-            f"(d) Belongs strictly to the Neolithic stone tools era"
-        ]
-
-        if "dating" in det.lower() or "period" in det.lower():
-            alt_options = [
-                f"(b) 1500 BC – 1000 BC (Rigvedic period)",
-                f"(c) 1000 BC – 600 BC (Later Vedic era)",
-                f"(d) 320 AD – 550 AD (Gupta period)"
-            ]
-        elif any(name in det for name in ["Marshall", "Sahni", "Bannerji", "Wheeler"]):
-            alt_options = [
-                f"(b) Alexander Cunningham",
-                f"(c) James Prinsep",
-                f"(d) Sir William Jones"
-            ]
-
-        options = [correct_ans] + alt_options
-
-        generated_questions.append({
-            "id": f"gen_p{req.page_number}_q{i+1}",
-            "question_number": i + 1,
-            "page_number": req.page_number,
-            "source_heading": primary_heading,
-            "topic": primary_topic,
-            "question": q_prompt,
-            "options": options,
-            "correct_answer": correct_ans,
-            "explanation": f"Source: Lucent GK Book, Page {req.page_number}. Section: '{primary_heading}'. Excerpt: \"{raw_fact[:150]}...\""
-        })
-
-    # If heuristic facts were fewer than requested count, construct a comprehensive question from full text
+    generated_questions = _try_groq_lucent_mcqs(req.page_number, page_data, req.count)
     if not generated_questions:
-        sample_line = [l for l in text.splitlines() if len(l) > 30][0] if text.splitlines() else "General content"
-        generated_questions.append({
-            "id": f"gen_p{req.page_number}_q1",
-            "question_number": 1,
-            "page_number": req.page_number,
-            "source_heading": primary_heading,
-            "topic": primary_topic,
-            "question": f"Consider the historical and general awareness content on Page {req.page_number} under '{primary_heading}'. Which of the following is highlighted?",
-            "options": [
-                f"(a) {sample_line[:80]}",
-                f"(b) Establishment of the Indian National Congress in 1885",
-                f"(c) Direct Tax code amendments under GST council",
-                f"(d) Drafting of Article 370 in the Indian Constitution"
-            ],
-            "correct_answer": f"(a) {sample_line[:80]}",
-            "explanation": f"Source: Lucent GK Page {req.page_number}. Relevant text: \"{sample_line[:120]}\""
-        })
+        generated_questions = build_lucent_mcqs_for_page(
+            req.page_number, page_data, count=req.count, id_prefix="gen"
+        )
 
     return {
         "page_number": req.page_number,
@@ -1181,30 +1292,48 @@ def generate_questions_from_page(req: LucentGenerateRequest):
 @app.post("/api/user/record-attempt")
 def record_attempt(
     req: AttemptLogRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(get_current_user_optional)
 ):
     client = mongo_mgr.get_client()
     now = datetime.datetime.now(datetime.timezone.utc)
     user_id = current_user["user_id"]
+
+    att_coll = client["user_management"]["user_attempted_questions"]
+    existing_doc = att_coll.find_one({"user_id": user_id, "question_id": req.question_id})
+
+    selected_opt = (req.user_selected_option or req.chosen_option or "").strip()
+    if not selected_opt:
+        raise HTTPException(status_code=400, detail="Selected option is required.")
+
+    correct_opt = req.correct_option or (existing_doc.get("correct_option") if existing_doc else "") or "N/A"
+    if req.is_correct is not None:
+        is_correct = bool(req.is_correct)
+    else:
+        clean_sel = clean_pyq_option_text(selected_opt).lower()
+        clean_cor = clean_pyq_option_text(correct_opt).lower()
+        is_correct = bool(clean_cor and (clean_sel == clean_cor or selected_opt.strip().lower() == correct_opt.strip().lower()))
+
+    resolved_topic = req.topic or (existing_doc.get("topic") if existing_doc else "General Awareness")
+    resolved_subject = req.subject or (existing_doc.get("subject") if existing_doc else "General Awareness")
 
     # 1. Upsert / update record in user_attempted_questions collection for Revise Your Progress
     attempt_detail = {
         "user_id": user_id,
         "question_id": req.question_id,
         "question_type": req.question_type,
-        "subject": req.subject,
-        "topic": req.topic,
-        "user_selected_option": req.user_selected_option,
-        "correct_option": req.correct_option,
-        "is_correct": req.is_correct,
-        "question_text": req.question_text or "",
-        "options": req.options or [],
-        "exam_date": req.exam_date or "",
-        "repetition_count": req.repetition_count or 1,
+        "subject": resolved_subject,
+        "topic": resolved_topic,
+        "user_selected_option": selected_opt,
+        "correct_option": correct_opt,
+        "is_correct": is_correct,
+        "question_text": req.question_text or (existing_doc.get("question_text") if existing_doc else "") or "",
+        "options": req.options if req.options is not None else (existing_doc.get("options", []) if existing_doc else []),
+        "exam_date": req.exam_date or (existing_doc.get("exam_date") if existing_doc else "") or "",
+        "repetition_count": req.repetition_count or (existing_doc.get("repetition_count") if existing_doc else 1) or 1,
         "time_spent_seconds": req.time_spent_seconds,
         "attempted_at": now
     }
-    client["user_management"]["user_attempted_questions"].update_one(
+    att_coll.update_one(
         {"user_id": user_id, "question_id": req.question_id},
         {
             "$set": attempt_detail,
@@ -1214,7 +1343,8 @@ def record_attempt(
     )
 
     # Also log history in user_performance
-    client["user_management"]["user_performance"].insert_one(attempt_detail)
+    perf_doc = dict(attempt_detail)
+    client["user_management"]["user_performance"].insert_one(perf_doc)
 
     # 2. Update user_analytics in MongoDB
     analytics = client["user_management"]["user_analytics"].find_one({"user_id": user_id})
@@ -1229,16 +1359,16 @@ def record_attempt(
         }
 
     total_att = analytics.get("total_questions_attempted", 0) + 1
-    total_corr = analytics.get("total_correct", 0) + (1 if req.is_correct else 0)
+    total_corr = analytics.get("total_correct", 0) + (1 if is_correct else 0)
     acc = round((total_corr / total_att) * 100.0, 1)
 
     breakdown = analytics.get("subject_breakdown", {})
-    sub_data = breakdown.get(req.subject, {"attempted": 0, "correct": 0, "accuracy_pct": 0.0})
+    sub_data = breakdown.get(resolved_subject, {"attempted": 0, "correct": 0, "accuracy_pct": 0.0})
     sub_att = sub_data.get("attempted", 0) + 1
-    sub_corr = sub_data.get("correct", 0) + (1 if req.is_correct else 0)
+    sub_corr = sub_data.get("correct", 0) + (1 if is_correct else 0)
     sub_acc = round((sub_corr / sub_att) * 100.0, 1)
 
-    breakdown[req.subject] = {
+    breakdown[resolved_subject] = {
         "attempted": sub_att,
         "correct": sub_corr,
         "accuracy_pct": sub_acc
@@ -1247,8 +1377,8 @@ def record_attempt(
     recent = analytics.get("recent_activity", [])
     recent.append({
         "question_id": req.question_id,
-        "topic": req.topic,
-        "is_correct": req.is_correct,
+        "topic": resolved_topic,
+        "is_correct": is_correct,
         "timestamp": now.isoformat()
     })
 
@@ -1267,7 +1397,8 @@ def record_attempt(
 
     return {
         "status": "success",
-        "is_correct": req.is_correct,
+        "is_correct": is_correct,
+        "correct_option": correct_opt,
         "total_attempted": total_att,
         "accuracy_pct": acc
     }
@@ -1280,10 +1411,10 @@ def record_attempt(
 @app.get("/api/user/attempted-questions")
 def get_user_attempted_questions(
     filter_status: Optional[str] = Query("all", description="'all', 'incorrect', or 'correct'"),
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(get_current_user_optional)
 ):
     """
-    Returns all questions attempted by the logged-in candidate with full details,
+    Returns all questions attempted by the candidate with full details,
     allowing reattempting and progress revision.
     """
     client = mongo_mgr.get_client()
@@ -1313,7 +1444,7 @@ def get_user_attempted_questions(
 @app.delete("/api/user/attempted-questions/{question_id}")
 def clear_attempted_question(
     question_id: str,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(get_current_user_optional)
 ):
     """
     Removes a question from the attempted list so user can re-study it fresh in the main bank.
@@ -1371,47 +1502,15 @@ def generate_daily_questions_for_user(user_id: str, date_str: str) -> List[Dict[
         ga_pool.append(rng.choice(all_ga))
     selected_ga = ga_pool[:DAILY_TEST_CONFIG["ga_count"]]
 
-    # 3. Lucent Generated Questions (10 distinct pages)
+    # 3. Lucent Generated Questions (10 distinct pages) using shared clean builder
     valid_pages = [p for p in sorted(LUCENT_PAGES_CACHE.keys()) if len(LUCENT_PAGES_CACHE[p].get("text", "")) > 200]
     luc_pages = rng.sample(valid_pages, min(DAILY_TEST_CONFIG["lucent_count"], len(valid_pages)))
     selected_luc = []
-    for idx, p in enumerate(luc_pages):
+    for p in luc_pages:
         pdata = LUCENT_PAGES_CACHE[p]
-        facts = extract_key_facts_from_page(pdata.get("text", ""), pdata.get("relative_headings", []))
-        headings = pdata.get("relative_headings", ["Lucent GK"])
-        h = headings[0] if headings else "Lucent GK"
-        topic = pdata.get("corresponding_topics", ["General Awareness"])[0]
-
-        if facts:
-            fact = facts[0]
-            subj = fact.get("subject", "Concept")
-            det = fact.get("detail", "")
-            q_prompt = f"According to Lucent GK (Page {p}, {h}), which of the following correctly identifies: '{subj}'?"
-            correct_ans = f"(a) {det[:85]}"
-        else:
-            sample_line = [l for l in pdata.get("text", "").splitlines() if len(l) > 30]
-            sample_text = sample_line[0] if sample_line else "Factual concept"
-            q_prompt = f"According to Lucent GK (Page {p}, {h}), which factual concept is established?"
-            correct_ans = f"(a) {sample_text[:85]}"
-
-        alt_options = [
-            "(b) Associated with later Vedic age traditions",
-            "(c) First discovered during post-Mauryan excavations",
-            "(d) Belongs strictly to the Neolithic stone tools era"
-        ]
-        options = [correct_ans] + alt_options
-        rng.shuffle(options)
-
-        selected_luc.append({
-            "id": f"daily_luc_p{p}_{idx+1}",
-            "question": q_prompt,
-            "options": options,
-            "correct_answer": correct_ans,
-            "subject": "General Awareness",
-            "topic": topic,
-            "source": f"Lucent GK Book Page {p}",
-            "explanation": f"Sourced directly from Lucent GK page {p} under section '{h}'."
-        })
+        built = build_lucent_mcqs_for_page(p, pdata, count=1, rng=rng, id_prefix="daily_luc")
+        if built:
+            selected_luc.append(built[0])
 
     # Assemble structured 30 questions
     test_questions = []
@@ -1444,7 +1543,7 @@ def check_and_apply_missed_test_penalties(user_id: str, client: pymongo.MongoCli
     """
     Checks if the candidate missed yesterday's daily test.
     If missed and penalty not yet applied:
-      - Deducts 10 points (idempotent, point balance won't drop below 0).
+      - Deducts up to 10 points (idempotent, point balance won't drop below 0).
       - Resets current streak to 0.
       - Logs a point_transaction and records daily_activity.
       - Returns penalty dialogue information for the user companion.
@@ -1453,47 +1552,74 @@ def check_and_apply_missed_test_penalties(user_id: str, client: pymongo.MongoCli
     today_date = now.strftime("%Y-%m-%d")
     yesterday = (now - datetime.timedelta(days=1)).strftime("%Y-%m-%d")
 
-    # Get user progress
     prog_coll = client["user_management"]["user_progress"]
     prog = prog_coll.find_one({"user_id": user_id})
     if not prog:
-        # Initialize initial progress
         prog = {
             "user_id": user_id,
             "total_points": 0,
             "current_streak": 0,
             "longest_streak": 0,
+            "best_accuracy": 0.0,
             "last_completed_date": None,
             "total_tests_completed": 0,
+            "total_correct_answers": 0,
             "total_questions_attempted": 0,
             "overall_accuracy": 0.0,
             "created_at": now,
             "updated_at": now
         }
-        prog_coll.insert_one(prog)
+        try:
+            prog_coll.insert_one(prog)
+        except DuplicateKeyError:
+            prog = prog_coll.find_one({"user_id": user_id}) or prog
+        # Brand new user initialized right now should not be penalized for yesterday
+        return None
 
     last_comp = prog.get("last_completed_date")
-    # If user already completed yesterday or today, no penalty
     if last_comp in (today_date, yesterday):
         return None
 
-    # Check daily_activity record for yesterday
+    # Only penalize users/guests who have either completed a test before or existed before yesterday
+    prog_created_at = prog.get("created_at")
+    prog_created_date = prog_created_at.strftime("%Y-%m-%d") if isinstance(prog_created_at, datetime.datetime) else today_date
+    user_doc = client["user_management"]["user_profiles"].find_one({"user_id": user_id})
+    user_created_at = user_doc.get("created_at") if user_doc else None
+    user_created_date = user_created_at.strftime("%Y-%m-%d") if isinstance(user_created_at, datetime.datetime) else prog_created_date
+    effective_created_date = min(prog_created_date, user_created_date)
+
+    if effective_created_date >= today_date and not last_comp:
+        return None
+
     act_coll = client["user_management"]["daily_activities"]
     y_act = act_coll.find_one({"user_id": user_id, "activity_date": yesterday})
 
     if not y_act:
-        # Check if user had created an account before yesterday
-        user_doc = client["user_management"]["user_profiles"].find_one({"user_id": user_id})
-        created_at = user_doc.get("created_at") if user_doc else None
-        created_date = created_at.strftime("%Y-%m-%d") if isinstance(created_at, datetime.datetime) else "2026-01-01"
-
-        if created_date >= today_date:
-            return None  # New user created today
-
-        # Apply missed penalty once
         curr_points = prog.get("total_points", 0)
         penalty = min(DAILY_TEST_CONFIG["missed_penalty_points"], curr_points)
         new_points = max(0, curr_points - penalty)
+
+        try:
+            act_coll.insert_one({
+                "user_id": user_id,
+                "activity_date": yesterday,
+                "status": "missed",
+                "penalty_applied": True,
+                "points_deducted": penalty,
+                "dialogue_acknowledged": False,
+                "created_at": now,
+                "updated_at": now
+            })
+        except DuplicateKeyError:
+            y_act = act_coll.find_one({"user_id": user_id, "activity_date": yesterday})
+            if y_act and y_act.get("penalty_applied") and not y_act.get("dialogue_acknowledged"):
+                return {
+                    "missed_date": yesterday,
+                    "points_deducted": y_act.get("points_deducted", 10),
+                    "dialogue": "⚠ You missed yesterday's daily challenge. Consistency matters more than motivation. You've lost 10 points, but you can still get back on track. Complete today's test and rebuild your streak!",
+                    "acknowledged": False
+                }
+            return None
 
         prog_coll.update_one(
             {"user_id": user_id},
@@ -1515,17 +1641,6 @@ def check_and_apply_missed_test_penalties(user_id: str, client: pymongo.MongoCli
                 "related_id": yesterday,
                 "created_at": now
             })
-
-        act_coll.insert_one({
-            "user_id": user_id,
-            "activity_date": yesterday,
-            "status": "missed",
-            "penalty_applied": True,
-            "points_deducted": penalty,
-            "dialogue_acknowledged": False,
-            "created_at": now,
-            "updated_at": now
-        })
 
         return {
             "missed_date": yesterday,
@@ -1577,8 +1692,10 @@ def get_dashboard_summary(current_user: Dict[str, Any] = Depends(get_current_use
             "daily_test_id": att.get("daily_test_id"),
             "test_date": att.get("test_date", today_date),
             "score": att.get("score", 0),
+            "correct_answers": att.get("correct_answers", 0),
             "total_questions": att.get("total_questions", 30),
             "accuracy_pct": att.get("accuracy_pct", 0),
+            "points_earned": att.get("points_earned", 20),
             "duration_seconds": att.get("duration_seconds", 0),
             "completed_at": att.get("completed_at").isoformat() if isinstance(att.get("completed_at"), datetime.datetime) else str(att.get("completed_at"))
         })
@@ -1635,7 +1752,7 @@ def get_dashboard_summary(current_user: Dict[str, Any] = Depends(get_current_use
 @app.post("/api/dashboard/acknowledge-penalty")
 def acknowledge_missed_dialogue(
     req: DialogueAcknowledgeRequest,
-    current_user: Dict[str, Any] = Depends(get_current_user)
+    current_user: Dict[str, Any] = Depends(get_current_user_optional)
 ):
     """Marks the missed-test warning dialogue as acknowledged."""
     client = mongo_mgr.get_client()
@@ -1683,9 +1800,14 @@ def get_or_create_daily_test(current_user: Dict[str, Any] = Depends(get_current_
             "submitted_at": None,
             "created_at": now
         }
-        res = dt_coll.insert_one(doc)
-        doc["_id"] = str(res.inserted_id)
-        test_obj = doc
+        try:
+            res = dt_coll.insert_one(doc)
+            doc["_id"] = str(res.inserted_id)
+            test_obj = doc
+        except DuplicateKeyError:
+            existing = dt_coll.find_one({"user_id": user_id, "test_date": today_date})
+            test_obj = existing
+            test_obj["_id"] = str(test_obj["_id"])
     else:
         test_obj = existing
         test_obj["_id"] = str(test_obj["_id"])
@@ -1846,7 +1968,7 @@ def submit_daily_test(
         points_earned += DAILY_TEST_CONFIG["points_80pct_accuracy_bonus"]
         bonus_reasons.append("80%+ Accuracy Mastery (+15)")
 
-    # Update Streak in User Progress
+    # Update Streak & Accuracy in User Progress
     prog_coll = client["user_management"]["user_progress"]
     prog = prog_coll.find_one({"user_id": user_id}) or {}
     last_comp = prog.get("last_completed_date")
@@ -1866,9 +1988,12 @@ def submit_daily_test(
         bonus_reasons.append("7-Day Streak Achieved (+50)")
 
     longest_streak = max(prog.get("longest_streak", 0), curr_streak)
+    best_accuracy = max(prog.get("best_accuracy", 0.0), float(accuracy_pct))
     total_points = prog.get("total_points", 0) + points_earned
     total_tests = prog.get("total_tests_completed", 0) + 1
     total_q_att = prog.get("total_questions_attempted", 0) + total_q
+    total_corr_att = prog.get("total_correct_answers", 0) + correct_count
+    computed_overall_acc = round((total_corr_att / total_q_att) * 100.0, 1) if total_q_att > 0 else float(accuracy_pct)
 
     # Contextual Dialogue Generation
     if accuracy_pct == 100:
@@ -1882,11 +2007,33 @@ def submit_daily_test(
     else:
         dialogue = f"Today's challenge completed. Every test is a stepping stone. Spend 10 minutes reviewing your incorrect items to bridge the gaps!"
 
+    # Atomically claim completion to prevent concurrent duplicate points
+    claimed = dt_coll.find_one_and_update(
+        {"_id": dt_oid, "user_id": user_id, "status": {"$ne": "completed"}},
+        {
+            "$set": {
+                "status": "completed",
+                "submitted_at": now,
+                "score": correct_count * 2,
+                "accuracy_pct": accuracy_pct,
+                "points_earned": points_earned
+            }
+        }
+    )
+    if not claimed:
+        att = client["user_management"]["test_attempts"].find_one({"daily_test_id": req.daily_test_id})
+        if att:
+            att["_id"] = str(att["_id"])
+            if isinstance(att.get("completed_at"), datetime.datetime):
+                att["completed_at"] = att["completed_at"].isoformat()
+            return att
+        raise HTTPException(status_code=409, detail="Daily test was already submitted.")
+
     # Save Test Attempt
     attempt_doc = {
         "user_id": user_id,
         "daily_test_id": req.daily_test_id,
-        "test_date": today_date,
+        "test_date": daily_test.get("test_date", today_date),
         "total_questions": total_q,
         "correct_answers": correct_count,
         "incorrect_answers": incorrect_count,
@@ -1903,20 +2050,6 @@ def submit_daily_test(
     }
     att_res = client["user_management"]["test_attempts"].insert_one(attempt_doc)
 
-    # Update Daily Test Status
-    dt_coll.update_one(
-        {"_id": dt_oid},
-        {
-            "$set": {
-                "status": "completed",
-                "submitted_at": now,
-                "score": correct_count * 2,
-                "accuracy_pct": accuracy_pct,
-                "points_earned": points_earned
-            }
-        }
-    )
-
     # Update User Progress
     prog_coll.update_one(
         {"user_id": user_id},
@@ -1925,10 +2058,12 @@ def submit_daily_test(
                 "total_points": total_points,
                 "current_streak": curr_streak,
                 "longest_streak": longest_streak,
+                "best_accuracy": best_accuracy,
                 "last_completed_date": today_date,
                 "total_tests_completed": total_tests,
+                "total_correct_answers": total_corr_att,
                 "total_questions_attempted": total_q_att,
-                "overall_accuracy": round((total_points / (total_tests * 30)) * 100, 1) if total_tests > 0 else accuracy_pct,
+                "overall_accuracy": computed_overall_acc,
                 "updated_at": now
             }
         },
@@ -2007,7 +2142,7 @@ def get_gamification_progress(current_user: Dict[str, Any] = Depends(get_current
         {"id": "streak_3", "title": "3-Day Dynamo", "desc": "Maintain a 3-day active streak", "unlocked": streak >= 3 or prog.get("longest_streak", 0) >= 3},
         {"id": "streak_7", "title": "Week Warrior", "desc": "Achieve a full 7-day streak", "unlocked": streak >= 7 or prog.get("longest_streak", 0) >= 7},
         {"id": "century", "title": "Centurion", "desc": "Earn 100+ preparation points", "unlocked": pts >= 100},
-        {"id": "sharpshooter", "title": "Sharpshooter", "desc": "Score 80%+ accuracy on any test", "unlocked": prog.get("overall_accuracy", 0) >= 80},
+        {"id": "sharpshooter", "title": "Sharpshooter", "desc": "Score 80%+ accuracy on any test", "unlocked": prog.get("best_accuracy", prog.get("overall_accuracy", 0)) >= 80},
         {"id": "veteran", "title": "Tier-1 Contender", "desc": "Complete 10 Daily Tests", "unlocked": prog.get("total_tests_completed", 0) >= 10}
     ]
 
